@@ -10,7 +10,8 @@ Upstream attribution and GPL-3.0-or-later licensing are retained in [LICENSE](..
 The supported GUI is constrained before page construction, state registration,
 and search indexing. It exposes general visual options (gaps, border size/colors),
 decoration, animations/beziers, monitors, Devices, Cursor, managed Keybindings, Pending Changes,
-and read-only Settings.
+and read-only Settings. Audio and Network are independent live utilities for the
+bounded system operations documented below, not compositor configuration units.
 Health is an independent read-only utility, also available from startup recovery.
 Backup inspection is another independent read-only utility. Its separate disk
 restoration workflow participates in the editor exclusion gate, not ordinary
@@ -36,6 +37,109 @@ editor routing. Legacy APIs apply only to `legacy-clear`; the M3 sections retain
 supporting contracts, not a requirement to finish every foreign-recovery edge case.
 
 ## API / Interfaces
+
+### Network existing-profile activation
+
+`NetworkPage` is an independent live utility under Devices in both admitted normal
+editor layouts. Constructing the page/service or building widgets has no bus
+effects. Each entry/Refresh initializes a fresh asynchronous libnm cache with a
+ten-second deadline. Missing NM introspection support, bus or running daemon is a
+page-local error, not an application-startup failure. The optional namespace uses
+a guarded dynamic import; the shipped PyGObject stubs do not define NM, so the
+external libnm boundary is typed dynamically and covered by contract/fake tests.
+It is not added to the blocked-startup recovery shell.
+
+The supported interface follows NetworkManager
+[1.52.0 libnm](https://github.com/NetworkManager/NetworkManager/blob/1.52.0/src/libnm-client-impl/nm-client.c).
+Its discovery uses the current bus owner without a StartServiceByName workflow.
+Attune never installs or starts NetworkManager or creates a secret agent. It
+serializes only `WITH_NON_SECRET` cached settings, never calls GetSecrets, and
+stores only transient identities/fingerprints, not profiles or credentials.
+Configured profiles are not necessarily disk-persisted. Profile fingerprints omit
+the daemon-maintained last-activation timestamp, not user configuration changes.
+
+Only explicit per-device/profile **Connect** dispatches activation. No extra
+Attune confirmation or password-verification step is added. NetworkManager's
+normal authorization and existing desktop agents remain authoritative and may
+prompt after Connect; another agent can persist newly supplied secrets. Attune
+does not bypass permissions, collect passwords, or claim that saved/configured
+profiles are credential-complete or activation is storage-neutral system-wide.
+Denied, missing-agent and authentication failures remain visible without exposing
+arbitrary raw bus error text/settings.
+
+Admit only existing standalone Ethernet/infrastructure Wi-Fi profiles on realized
+managed supported devices. Reject shared-IP/hotspot, controller/port relationships,
+secondary connections and unsupported setting groups. No profile creation/editing,
+autoconnect/priority changes, Disconnect, radio/global switches, VPN management,
+IP/DNS editing, scans, probes, logs or terminal handoffs. Explicit activation can
+still cause normal daemon traffic/scans and change routes/DNS or affect existing
+VPNs; the UI warns that it can interrupt networking.
+
+Selections bind the exact returned snapshot/cache generation, daemon owner,
+profile UUID/settings path/nonsecret fingerprint and device D-Bus path/interface.
+`NM.Object.get_path(device)` is the object identity; `NM.Device.get_path()` is the
+udev path and cannot substitute. Revalidate cached eligibility before dispatch;
+separate daemon operations are not an atomic expected-version transaction.
+An already-activated matching profile/device is a verified no-op.
+
+`activate_connection_finish` reports activation started, not success. Track the
+returned active connection plus owner/device/profile signals under a 60-second
+deadline. Report success only after both device and active connection are
+activated and their profile/device association is revalidated in the fresh cache.
+This does not prove Internet reachability. Lost reply, timeout, restart or cancellation
+after dispatch is uncertain, with no automatic retry/rollback/disconnect. Failed
+actions or refreshes retain stale observations with Connect disabled until Refresh
+succeeds. All callbacks are operation/lifecycle-bound; closing cancels local
+tracking, not a dispatched daemon action. Signal cleanup uses `handler_disconnect`
+explicitly because `NM.Device.disconnect` is a distinct network mutator.
+
+Network contributes no compositor dirty state, Pending row, output file, Save or
+Undo unit. It remains usable under editor locks. Offline tests replace all
+`NM.Client`/bus interactions; optional local NM/GLib serialization cases exercise
+real variant/secret-filter contracts without constructing a client.
+
+### Audio output selection
+
+`AudioPage` is an independent live utility under Devices in both normal editor
+layouts, not a compositor configuration page or fifth save unit. Build does not
+query audio. Each page entry and explicit Refresh requests an observation off GTK.
+Only a per-output **Use as default output** button selects; programmatic UI updates,
+enumeration and focus do not write. Audio stays usable when compositor editing is
+locked, but is not added to the blocked-startup recovery shell.
+
+`core/audio.py` uses `pactl` with fixed argv, no shell, JSON-capable PulseAudio
+protocol access, and no silent backend fallback. Its JSON field/availability
+contract follows [PulseAudio v17.0 pactl.c](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/utils/pactl.c).
+Every command supplies an explicit server endpoint: nonempty `PULSE_SERVER`, or
+`unix:$XDG_RUNTIME_DIR/pulse/native` with an absolute runtime directory. This disables
+libpulse autospawn and deliberately bypasses `client.conf` default-server discovery
+and `PULSE_RUNTIME_PATH`; custom endpoints must use `PULSE_SERVER`. Missing session
+context fails before spawning. Connecting may still trigger externally configured
+socket activation; this is not a guarantee that a server connection is inert.
+Snapshots contain sink index/name identity, literal labels, port-derived selection
+availability, observed default and timestamp. Unknown port availability is not a
+known disconnection; a suspended sink is not automatically unavailable. Empty and
+unlisted-default states remain visible rather than choosing a replacement.
+
+Reads bracket sink enumeration with default reads, with a shared five-second
+deadline, 1 MiB stdout/64 KiB stderr limits per client, cancellation and bounded
+child cleanup. Selection reobserves the selected index/name and availability;
+already-default selection is read-only. Otherwise it issues only `set-default-sink`
+by symbolic name with a three-second deadline, then reobserves/verifies. Separate
+requests cannot eliminate server races or prove physical hardware identity. An
+error/timeout after mutation dispatch or failed post-verification reports uncertain
+outcome, never automatic retry/rollback. Successful observation is not proof of
+audible output. Service/application policy owns existing-stream routing and any
+cross-restart default persistence; Attune issues no stream moves or preference writes.
+
+One non-daemon worker owns each page operation. GTK completions are lifecycle- and
+operation-bound; retired row callbacks cannot select. Failed refresh/action retains
+stale observations with selection disabled until a fresh successful read. Closing
+cancels without joining GTK. Attune and Waybar observe the same server independently;
+there is no shared audio-state ledger, bar reload or implicit level normalization.
+Volume/mute, microphone, profile/port changes and service administration are outside
+this slice. All automated audio interactions are mocked; live compatibility and
+playback behavior require separately authorized validation.
 
 ### Bluetooth manager handoff
 

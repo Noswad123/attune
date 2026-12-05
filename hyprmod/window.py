@@ -30,6 +30,7 @@ from hyprmod.core.state import AppState
 from hyprmod.core.transaction_records import route_binding, validate_transaction_id
 from hyprmod.core.undo import OptionChange, PairedOptionChange, SavedListSnapshot, UndoManager
 from hyprmod.pages.animations import AnimationsPage
+from hyprmod.pages.audio import AudioPage
 from hyprmod.pages.backups import BackupsPage
 from hyprmod.pages.binds import BindsPage
 from hyprmod.pages.bluetooth import BluetoothPage
@@ -38,6 +39,7 @@ from hyprmod.pages.health import HealthPage
 from hyprmod.pages.input import InputPage
 from hyprmod.pages.managed_bindings import ManagedBindingsPage
 from hyprmod.pages.monitors import MonitorsPage
+from hyprmod.pages.network import NetworkPage
 from hyprmod.pages.pending import PAIR_REVIEW_FAILURE_GUIDANCE, PendingChangesPage
 from hyprmod.pages.scope_recovery import ScopeRecoveryPage
 from hyprmod.pages.section import SectionPage
@@ -116,6 +118,8 @@ class HyprModWindow(Adw.ApplicationWindow):
         self._settings_page: SettingsPage | None = None
         self._pending_page: PendingChangesPage | None = None
         self._health_page: HealthPage | None = None
+        self._audio_page: AudioPage | None = None
+        self._network_page: NetworkPage | None = None
         self._backups_page: BackupsPage | None = None
         self._scope_recovery_page: ScopeRecoveryPage | None = None
         self._pre_search_page_id: str | None = None
@@ -252,7 +256,15 @@ class HyprModWindow(Adw.ApplicationWindow):
 
     def _set_editor_sensitive(self, sensitive: bool) -> None:
         for name in self._page_titles:
-            if name not in {"health", "backups", "scope-recovery", "settings", "bluetooth"}:
+            if name not in {
+                "health",
+                "backups",
+                "scope-recovery",
+                "settings",
+                "bluetooth",
+                "audio",
+                "network",
+            }:
                 page = self._page_stack.get_child_by_name(name)
                 if page is not None:
                     page.set_sensitive(sensitive)
@@ -488,6 +500,18 @@ class HyprModWindow(Adw.ApplicationWindow):
         self._search_page_builder.add_entries(self._input_page.get_search_entries())
 
         # Standalone pages have no separate dirty/undo state.
+        self._audio_page = AudioPage()
+        self._page_stack.add_named(
+            self._audio_page.build(header=self._make_page_header("Audio")), "audio"
+        )
+        self._page_titles["audio"] = "Audio"
+        self._audio_page.bind_lifecycle(self)
+        self._network_page = NetworkPage()
+        self._page_stack.add_named(
+            self._network_page.build(header=self._make_page_header("Network")), "network"
+        )
+        self._page_titles["network"] = "Network"
+        self._network_page.bind_lifecycle(self)
         bluetooth_page = BluetoothPage()
         self._page_stack.add_named(
             bluetooth_page.build(header=self._make_page_header("Bluetooth")), "bluetooth"
@@ -981,6 +1005,10 @@ class HyprModWindow(Adw.ApplicationWindow):
                 self._pending_page.refresh()
             if gid == "health" and self._health_page is not None:
                 self._health_page.ensure_loaded()
+            if gid == "audio" and self._audio_page is not None:
+                self._audio_page.ensure_loaded()
+            if gid == "network" and self._network_page is not None:
+                self._network_page.ensure_loaded()
             if gid == "backups" and self._backups_page is not None:
                 self._backups_page.ensure_loaded()
             if gid in {"input", "cursor"} and self._input_page is not None:

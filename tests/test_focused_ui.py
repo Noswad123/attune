@@ -62,6 +62,8 @@ class TestFocusedSchema:
             "input",
             "cursor",
             "bluetooth",
+            "audio",
+            "network",
             "pending",
             "health",
             "backups",

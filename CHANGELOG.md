@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Native Network configured-profile activation
+
+- Add **Devices -> Network** with device state, configured profiles and explicit
+  **Connect** actions. Use optional libnm; missing runtime/service and failed or
+  uncertain operations are visible without breaking other settings pages. Recheck
+  daemon/device/profile identity and verify activation state, not just request
+  acceptance. Add no password-verification dialog or credential storage; normal
+  system permissions and desktop agents still apply. No Wi-Fi scans on entry,
+  new/profile edits, Disconnect, radio, VPN/hotspot or service controls. Network
+  actions remain independent of compositor drafts and reviewed saves. Live network
+  behavior is not yet verified.
+
+### Native audio output selection
+
+- Add **Devices -> Audio** with observed outputs, the current system default and
+  explicit **Use as default output** actions. Entry and Refresh are read-only;
+  selections recheck identity/availability and verify fresh default state. Failed
+  refreshes retain stale, non-actionable observations; uncertain selections require
+  refresh rather than automatic retry. Requires JSON-capable `pactl` and a compatible
+  PulseAudio server or PipeWire Pulse service. No volume/mute, profile, microphone
+  or explicit stream-routing changes, saved audio configuration, installs or service
+  control. Audio is independent of compositor drafts and reviewed saves. Live
+  compatibility and playback behavior remain unverified.
+
 ### Bluetooth manager handoff
 
 - Add **Devices -> Bluetooth -> Open Bluetooth Manager** to launch the optional

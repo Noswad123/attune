@@ -81,6 +81,17 @@ review/save/reopen, and foreign-file recovery, not live monitor/HDR correctness.
 The suite isolates HOME and XDG paths; never remove those test safety fixtures.
 Run `tests/test_bluetooth_page_gui.py` in the same Broadway environment for the
 external Blueman handoff; all executable lookups and launches must remain mocked.
+Run `tests/test_audio.py` for the bounded pactl adapter and
+`tests/test_audio_page_gui.py` in Broadway for native Audio widgets; mock every
+audio interaction, including enumeration. The full-window smoke tests also mock
+Audio observation/selection. Never use the live audio server as a test fixture.
+Run `tests/test_network.py` for the native libnm service and
+`tests/test_network_page_gui.py` in Broadway for Network widgets. Mock all
+`NM.Client` construction, observation and activation; no host bus or connection
+may be a test fixture. Local `NM.SimpleConnection`/GLib serialization fixtures are
+bus-free. Full-window tests also replace the service. Optional NM loading must not
+break startup when its namespace is missing. Disconnect signal handlers with
+`handler_disconnect`, never `NM.Device.disconnect`, which is a network action.
 For M3.6a's separate opt-in recovery widgets, use the same Broadway environment
 with `tests/test_scope_recovery_gui.py` and `tests/test_pair_editor_gui.py`. Also run
 `tests/test_managed_bindings_gui.py`, `tests/test_keybindings_workflow_gui.py`
@@ -148,6 +159,29 @@ Things to avoid:
 
 ## Scope
 
+- The user selected native Network observation and activation of existing
+  standalone Ethernet/infrastructure Wi-Fi profiles, without an extra Attune
+  password-verification step. Normal system authorization/desktop secret-agent
+  behavior is retained, not bypassed or guaranteed prompt-free. Use one optional
+  libnm backend, asynchronous initialization/activation and no automatic service
+  start, scan, profile creation/update/deletion, autoconnect edits, Disconnect,
+  VPN/hotspot, radio/global switches, credentials or external terminal handoffs.
+  Bind explicit Connect to the current daemon/device/profile settings identity;
+  activation-started is not connected. Verify terminal state and handle uncertain
+  outcomes without retry/rollback. Keep this live utility outside compositor
+  drafts, Save, Pending and Undo. All runtime testing needs explicit permission.
+- The user selected native Audio output selection as the first unified settings
+  slice. Devices -> Audio uses one bounded `pactl` adapter, transient observations
+  and explicit live default selection, outside all compositor draft/save/undo units.
+  Only `set-default-sink` is admitted as an audio write; revalidate sink index/name
+  and availability before it and verify fresh default evidence after it. No writes
+  on page build/entry/refresh, volume/mute normalization, ports/profiles, microphones,
+  explicit stream moves, audio preference files, installs or service control.
+  Default requests do not promise existing playback routing or cross-restart
+  persistence. Backend/schema and failure tests must remain offline/mocked; live
+  audio/UI checks need separate operator permission. Missing historical System
+  Tools source is not a prerequisite to this native page. Network is the separately
+  selected slice above; broader settings remain independently scoped future work.
 - The user accepted the offline-validated Device/Input checkpoint ("so far so good")
   and then approved Cursor work with "continue" after Cursor was proposed next.
   This permits the narrow Cursor slice, not a claim of live Input loading or device
@@ -503,7 +537,8 @@ Things to avoid:
   `blueman-manager` launch. Keep it independent of Input drafts, Pending Changes,
   writer locks and editor uncertainty. No automatic launches, package installation,
   service control, discovery, pairing or native/embedded Bluetooth UI in Attune.
-  Other system settings (Wi-Fi, printing, etc.) remain out of scope.
+  Native Network is limited to the separately selected slice above. Other system
+  settings, new Wi-Fi/profile setup and printing remain out of scope.
 
 ## The `hyprland-*` library stack
 

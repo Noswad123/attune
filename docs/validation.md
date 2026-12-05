@@ -5,6 +5,145 @@ M0 checks in [ROADMAP.md](../ROADMAP.md) remain pending explicit manual acceptan
 
 ## Current status
 
+### Network: implemented, focused checks passed, full-suite incomplete
+
+Devices -> Network observes devices/configured profiles and explicitly activates
+an existing supported Ethernet/infrastructure Wi-Fi profile. Attune adds no password
+verification/confirmation step or credential storage. Normal NetworkManager
+authorization and existing desktop-agent behavior remain in effect. See the
+[Network contract](architecture.md#network-existing-profile-activation).
+
+Final code checks used a disposable source snapshot of local edits over `95cf741`,
+including the accepted Audio overlay. Ruff made no changes to that final snapshot:
+
+- Ruff **0.15.13**, SHA256-verified against the locked wheel: `ruff check --fix
+  hyprmod tests` passed; `ruff format hyprmod tests` left **231 files unchanged**.
+- Cached npm Pyright **1.1.414** with explicit temporary interpreter over
+  `hyprmod tests`: **0 errors, 218 GI missing-module-source warnings**, 231 files
+  analyzed. This is not warning-free or lock-exact Pyright 1.1.409 validation.
+- Focused `pytest tests/test_network.py tests/test_focused_ui.py
+  tests/test_focused_window.py -v`: **142 passed in 0.89 seconds**.
+- Four opt-in isolated Broadway files (`test_network_page_gui.py`,
+  `test_audio_page_gui.py`, `test_bluetooth_page_gui.py`, `test_gui_smoke.py`):
+  **107 passed, 2 skipped, 715 warnings in 8.03 seconds** on the final full-run
+  attempt. These skips retain existing unchanged/restoration combinations;
+  warnings include Python/GI asyncio and GTK deprecations. This is not all GUI suites.
+- Full normal `pytest tests -v` was attempted with an **1,800-second** allowance,
+  not the earlier ten-minute Audio limit. It timed out at **1,800.1 seconds** around
+  92%, during `test_transaction_publication.py::TestEverySyncBoundary::test_fsync_uncertainty_at_every_call[30-publish]`.
+  The retained bounded tail does not supply a completed failure/pass summary.
+  No complete full-suite pass, diagnosis of an Audio/Network regression, or waiver
+  for this Network delivery is claimed. No tests were disabled to obtain the
+  focused results. A longer rerun or investigation remains separate follow-up.
+- Independent final source review found no remaining material P1/P2 issues after
+  the cleanup correction below. `git diff --check` also passed.
+
+Initial checks caught a real libnm/GObject method-name collision:
+`NM.Device.disconnect` is a network operation, not signal cleanup. The service now
+uses `handler_disconnect`, with a fake device that fails any Disconnect call and
+coverage for success, timeout, close and partial setup. Real bus-free GLib variants
+and optional local NM.SimpleConnection fixtures exercise nested settings, SSID byte
+arrays and nonsecret serialization for synthetic system/agent-owned PSKs.
+No NM.Client or actual secret retrieval is used by those fixtures.
+
+One first GUI attempt crashed because a test manually emitted a native unrealize
+signal on an unrealized window. That test now verifies registered lifecycle hooks
+with a fake window, while real isolated application-window removal has its own
+coverage. The complete four-file reruns passed. Initial Pyright harness attempts
+used its internal JS bundle without the package entrypoint and lost bundled stdlib
+resolution; correcting the entrypoint resolved those environment errors without
+diagnostic suppression or fake stubs. Five Network-touched files were formatted
+through reviewed patches before final checks.
+
+Validation used Python **3.14.10**, system PyGObject **3.58.1**, PyCairo **1.29.2**,
+GTK **4.24.1** and NM typelib/libnm **1.58.1**. Locked pure Python dependencies and
+the stubs' actual default GTK4/Gdk4 variants were prepared in an isolated venv.
+Missing libadwaita **1.10.0**/ministream were unpacked from signature-verified cached
+distribution packages, not installed. `uv` remained unavailable; equivalent direct
+tools ran against the temporary snapshot, not a claimed successful `uv sync` or a
+prepared checkout `.venv`. No fake NM stubs were added; the guarded optional libnm
+boundary is dynamic and its API/serialization/lifecycle contracts are tested.
+
+Process HOME, XDG roots, TMPDIR, test outputs/caches and native extraction all lived
+under unique disk-backed `~/.cache/agent-test-runs/attune-network-*` runs, with private
+DBus and Broadway pathname sockets and no TCP display listener. The private bus
+configuration had no host service activation directories; actual system-bus/audio/
+compositor endpoints were disabled. Every test NM.Client/service interaction was
+mocked, including full-window navigation. Owned processes were stopped/reaped and
+all run directories removed after success/failure/timeout. Core dumps were disabled
+and output retained in bounded memory, not bulk `/tmp` logs. Reusable verified
+archives remain in `~/.cache/attune-validation-packages`. The bounded rerun helper
+`~/.cache/agent-test-runs/attune-network-validation.py` is retained for the unresolved
+full-suite check; remove it when that follow-up is resolved.
+
+No workstation Attune launch, live NetworkManager query, connection change,
+credential access, service control or system package installation occurred. Live
+device/authorization/agent behavior remains unverified. Future runtime checks need
+separate operator permission; offline success is not Internet-connectivity evidence.
+
+### Audio output selection: implemented, final validation incomplete
+
+**User-accepted completion with validation exceptions (2026-12-04).** After the
+timeout and remaining limits were explained, the user requested skipping the
+test/rerun and calling the first Audio slice done, with bug reports for issues
+encountered. No tests were removed or permanently disabled. The further full-suite
+rerun is waived for this delivery; incomplete validation remains recorded below.
+Acceptance does not turn unrun Ruff checks into passes or establish live behavior.
+
+The user selected native Audio as the first unified-settings slice. Devices ->
+Audio now observes outputs and the system default, with explicit live default
+selection outside compositor drafts/Save/Undo. Only `set-default-sink` is written;
+entry/refresh, profile/port/microphone settings, volume/mute and explicit playback
+stream moves are not mutators in this slice. See the
+[boundary](architecture.md#audio-output-selection).
+
+Offline validation used a disposable source snapshot of local edits over Attune
+`95cf741`, Python 3.14.10, locked pure-Python dependencies and pytest 9.0.3. System
+GI/Cairo and GTK 4.24 were reused. Missing libadwaita 1.10/ministream were extracted
+from signature-verified distribution packages into each owned run, not installed.
+HOME, all XDG roots, TMPDIR, Ruff cache and test outputs were isolated before child
+Python startup under unique disk-backed `~/.cache/agent-test-runs/` directories.
+Broadway used owned pathname sockets, no TCP listener, with the Cairo renderer and
+private DBus sessions. Audio interactions and compositor IPC were mocked/disabled.
+
+Equivalent direct tools were used because uv bootstrap downloads timed out; this
+is not a successful `uv sync` or a prepared development `.venv`:
+
+- `python3 -m pytest tests/test_audio.py -v`: **112 passed in 0.32 seconds**.
+- `python3 -m pytest tests/test_focused_ui.py tests/test_focused_window.py -v`:
+  **46 passed in 0.57 seconds**.
+- Opt-in Broadway `test_audio_page_gui.py`, `test_bluetooth_page_gui.py` and
+  `test_gui_smoke.py`: **63 passed, 2 skipped, 714 warnings in 7.40 seconds**.
+  Existing restoration skips remain; warnings include Python/GI asyncio and GTK
+  deprecations. A first smoke attempt had one failure because the Health test
+  found Audio's hidden Refresh button. The test now targets a mapped button;
+  the complete three-suite rerun passed.
+- Cached npm Pyright **1.1.414** over `hyprmod/ tests/`: **0 errors, 211 GI
+  missing-module-source warnings** after installing the stubs' default GTK4/Gdk4
+  variants into the temporary environment. This differs from locked Pyright
+  1.1.409. A later error-level-only rerun passed, not a warning-free claim.
+- Full `python3 -m pytest tests/ -v` was attempted, but stopped at the 600-second
+  bound in `test_scoped_restore.py::TestSourceListing::test_display_cap_does_not_cap_safety_scan[None]`
+  around 74%. Earlier environment attempts failed import/typing setup or hit a
+  shorter bound. No complete full-suite pass or Audio regression diagnosis is
+  claimed. The historical Bluetooth full-suite run below took 800 seconds.
+- Ruff lint/format **not run**: unavailable locally; the tool download timed out.
+  No lint/format or complete full-suite pass is claimed. The user accepted this
+  delivery with known validation limits rather than requesting further reruns.
+- Independent source review found a libpulse-autospawn risk on enumeration. The
+  explicit-server fix and offline command-path tests address it; follow-up review
+  found no remaining material P1/P2 issue. This is not live acceptance.
+
+Owned processes were stopped/waited for and disposable run directories removed,
+including interrupted/timed-out attempts. Package archives remain in the reusable
+disk cache `~/.cache/attune-validation-packages`, not as retained test fixtures.
+The bounded rerun harness formerly at
+`~/.cache/agent-test-runs/attune-audio-focused.py` was removed after the user waived
+further reruns. DBus may create small daemon-managed
+IPC under `/tmp` from its system session configuration; no bulk test output was
+placed there. No live Attune launch, audio-server query/device action, workstation
+installation or service change was performed. Live behavior remains unverified.
+
 ### Bluetooth manager handoff: validated offline
 
 The approved narrow addition is **Devices -> Bluetooth -> Open Bluetooth Manager**.

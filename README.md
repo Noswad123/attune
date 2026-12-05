@@ -3,7 +3,8 @@
 
 ## Overview
 
-Attune is a personal, focused GTK4/libadwaita appearance, input and managed-keybindings editor for
+Attune is a personal GTK4/libadwaita settings application with focused appearance,
+input and managed-keybindings editing for
 [Hyprland](https://hyprland.org), forked from
 [BlueManCZ/hyprmod](https://github.com/BlueManCZ/hyprmod) at `b475087`.
 It previews appearance/display changes through compositor IPC; input and bindings
@@ -20,6 +21,25 @@ Historical upstream releases remain in [CHANGELOG.md](CHANGELOG.md).
 - General visual options: inner/outer gaps, border size, active/inactive border colors.
 - Decoration, animations, and bezier curves.
 - Monitor configuration with live preview confirmation.
+- Network: **Devices -> Network** observes devices and existing supported Ethernet/
+  infrastructure Wi-Fi profiles, with explicit **Connect** actions inside Attune.
+  Requires libnm with the NM introspection typelib and a running NetworkManager.
+  Entry/Refresh does not request Wi-Fi scans or change connections. Connect is live,
+  may interrupt networking and stays outside compositor Save/Undo. Attune adds no
+  password-verification/confirmation step and collects no credentials; normal system
+  authorization and existing desktop secret agents may still prompt. New profiles,
+  Disconnect, VPN/hotspot, radio controls and IP/DNS editing are not included.
+  See the [Network boundary](docs/architecture.md#network-existing-profile-activation).
+- Audio: **Devices -> Audio** lists system outputs and the observed default, with
+  an explicit **Use as default output** action inside Attune. Entry/Refresh only
+  read state. Requires JSON-capable `pactl` (Arch/CachyOS: `libpulse`) and a compatible
+  PulseAudio server or PipeWire Pulse service. Failed/stale results disable selection
+  until Refresh succeeds. Selection is live, not Pending/Save/Undo; Attune does not
+  change volume/mute, profiles, microphones or explicitly move playback streams.
+  Existing playback follows application/session policy. Live compatibility is not
+  yet verified. See the [Audio boundary](docs/architecture.md#audio-output-selection).
+  The adapter uses `PULSE_SERVER` or the session's `$XDG_RUNTIME_DIR/pulse/native`
+  endpoint, not `client.conf` server discovery, and disables libpulse autospawn.
 - Devices: draft-only Keyboard, Mouse and Touchpad controls, 15 keys in 14 rows.
 - Bluetooth: **Devices -> Bluetooth -> Open Bluetooth Manager** opens Blueman in a
   separate window for discovery, pairing and connections. Requires `blueman-manager`
@@ -69,7 +89,7 @@ writer. Explicitly selected source metadata is editable as described below.
 Runtime bindings are read-only observations,
 not evidence of their source or of Attune output being loaded. Workspaces, layouts,
 rules, autostart, environment, plugins, and other hand-authored behavior stay outside
-the editor. There are no profiles or profile CLI,
+the editor. There are no compositor profiles or compositor profile CLI,
 automatic saves, startup reloads, main Lua parsing, configuration migrations, or
 automatic include insertion in the focused application. Launching does not silently
 register a desktop entry.

@@ -16,11 +16,13 @@ from hyprland_socket import HyprlandError
 
 from hyprmod import main as main_module
 from hyprmod.core import (
+    audio,
     backups,
     bindings,
     config,
     editor_layout,
     health,
+    network,
     persistence,
     restoration,
     scoped_recovery,
@@ -111,6 +113,57 @@ def startup_assessment(monkeypatch, isolated_user_paths):
             MagicMock(side_effect=AssertionError("Mock scoped restore API explicitly")),
         )
     return collector
+
+
+@pytest.fixture(autouse=True)
+def audio_collectors(monkeypatch):
+    sinks = (
+        audio.AudioSink(1, "speakers", "Speakers", True),
+        audio.AudioSink(2, "headphones", "Headphones", True),
+    )
+    collector = MagicMock(return_value=audio.AudioSnapshot(sinks, "speakers", "initial"))
+    selector = MagicMock(return_value=audio.AudioSnapshot(sinks, "headphones", "selected"))
+    monkeypatch.setattr(audio, "observe", collector)
+    monkeypatch.setattr(audio, "select_default", selector)
+    return collector, selector
+
+
+@pytest.fixture(autouse=True)
+def network_services(monkeypatch):
+    services = []
+    profile = network.NetworkProfile(
+        "/org/freedesktop/NetworkManager/Settings/1",
+        "11111111-1111-4111-8111-111111111111",
+        "Office",
+        "configured",
+    )
+    device = network.NetworkDevice(
+        "/org/freedesktop/NetworkManager/Devices/1",
+        "eth0",
+        "802-3-ethernet",
+        "disconnected",
+        None,
+        (profile,),
+        True,
+    )
+    snapshot = network.NetworkSnapshot(":1.42", (device,), "initial")
+
+    def service():
+        instance = MagicMock(spec=["refresh", "activate", "close"])
+        instance.refresh.side_effect = lambda callback: callback(snapshot, None)
+
+        def activate(observed, selected_device, selected_profile, callback):
+            connected = replace(
+                selected_device, state="activated", active_uuid=selected_profile.uuid
+            )
+            callback(network.NetworkSnapshot(observed.owner, (connected,), "connected"), None)
+
+        instance.activate.side_effect = activate
+        services.append(instance)
+        return instance
+
+    monkeypatch.setattr(network, "NetworkService", MagicMock(side_effect=service))
+    return services
 
 
 @pytest.fixture(autouse=True)
@@ -719,7 +772,9 @@ class TestWidgetSmoke:
         refresh = next(
             widget
             for widget in _widgets(window)
-            if isinstance(widget, Gtk.Button) and widget.get_label() == "Refresh"
+            if isinstance(widget, Gtk.Button)
+            and widget.get_label() == "Refresh"
+            and widget.get_mapped()
         )
         health_collector.side_effect = TimeoutError("refresh failure")
         refresh.emit("clicked")
@@ -837,6 +892,70 @@ class TestWidgetSmoke:
         assert window._health_page not in window.section_pages
         assert "health" in window._sidebar._rows_by_id
         assert not window.has_dirty()
+
+    def test_network_connect_is_explicit_without_extra_verification_and_keeps_drafts(
+        self, app, network_services
+    ):
+        window = HyprModWindow(application=app)
+        service = network_services[-1]
+        service.refresh.assert_not_called()
+        service.activate.assert_not_called()
+        window._on_option_changed("decoration:rounding", 17)
+        saved = dict(window.saved_values)
+        undo = list(window._undo._undo_stack)
+        window._sidebar.select_row("network")
+        assert window._page_stack.get_visible_child_name() == "network"
+        page = window._network_page
+        assert page is not None
+        service.refresh.assert_called_once()
+        service.activate.assert_not_called()
+        window._set_editor_sensitive(False)
+        view = window._page_stack.get_child_by_name("network")
+        assert view is not None and view.get_sensitive()
+        assert page._buttons[0].is_sensitive()
+        page._buttons[0].emit("clicked")
+        service.activate.assert_called_once()
+        assert "Connect verified" in page._status.get_label()
+        assert window.get_visible_dialog() is None
+        assert page not in window.section_pages
+        assert window.has_dirty()
+        assert window.saved_values == saved
+        assert list(window._undo._undo_stack) == undo
+        assert not config.managed_path().exists()
+        window.destroy()
+        service.close.assert_called_once()
+
+    def test_audio_is_lazy_live_and_independent_of_editor_drafts(self, app, audio_collectors):
+        collector, selector = audio_collectors
+        window = HyprModWindow(application=app)
+        collector.assert_not_called()
+        selector.assert_not_called()
+        window._on_option_changed("decoration:rounding", 17)
+        saved = dict(window.saved_values)
+        undo = list(window._undo._undo_stack)
+        window._sidebar.select_row("audio")
+        assert window._page_stack.get_visible_child_name() == "audio"
+        page = window._audio_page
+        assert page is not None
+        _wait_for(lambda: not page._loading)
+        collector.assert_called_once()
+        selector.assert_not_called()
+        window._set_editor_sensitive(False)
+        view = window._page_stack.get_child_by_name("audio")
+        assert view is not None and view.get_sensitive()
+        assert page._buttons[1].is_sensitive()
+        page._buttons[1].emit("clicked")
+        _wait_for(lambda: not page._loading)
+        selector.assert_called_once_with(
+            audio.AudioSink(2, "headphones", "Headphones", True), cancel_event=page._cancel_event
+        )
+        assert "Live selection verified" in page._status.get_label()
+        assert page not in window.section_pages
+        assert window.has_dirty()
+        assert window.saved_values == saved
+        assert list(window._undo._undo_stack) == undo
+        assert not config.managed_path().exists()
+        window._set_editor_sensitive(True)
 
     def test_bluetooth_handoff_is_explicit_and_independent_of_editor_lock(self, app, monkeypatch):
         lookup = MagicMock(return_value="/usr/bin/blueman-manager")

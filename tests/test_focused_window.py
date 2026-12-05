@@ -51,6 +51,8 @@ class TestFocusedNavigation:
             "MonitorsPage",
             "InputPage",
             "BluetoothPage",
+            "AudioPage",
+            "NetworkPage",
             "ManagedBindingsPage",
             "SourceBindingsPage",
             "PendingChangesPage",
@@ -63,6 +65,14 @@ class TestFocusedNavigation:
         HyprModWindow._build_pages(win)
         registered = {call.args[1] for call in win._page_stack.add_named.call_args_list}
         assert registered == PAGE_IDS - {"search"}
+        audio_page = cast(MagicMock, window_module.AudioPage)
+        audio_page.assert_called_once_with()
+        audio_page.return_value.ensure_loaded.assert_not_called()
+        audio_page.return_value.bind_lifecycle.assert_called_once_with(win)
+        network_page = cast(MagicMock, window_module.NetworkPage)
+        network_page.assert_called_once_with()
+        network_page.return_value.ensure_loaded.assert_not_called()
+        network_page.return_value.bind_lifecycle.assert_called_once_with(win)
         health_page = cast(MagicMock, window_module.HealthPage)
         health_page.assert_called_once_with(config.managed_path())
         health_page.return_value.ensure_loaded.assert_not_called()
@@ -113,6 +123,39 @@ class TestFocusedNavigation:
         HyprModWindow._update_sidebar_badges(win)
         win._sidebar.update_badges.assert_called_once_with({"input": 1, "cursor": 2, "pending": 3})
         win._pending_chips.set_count.assert_called_once_with(3)
+
+    def test_network_navigation_refreshes_on_each_entry(self):
+        win = MagicMock()
+        win._page_titles = {"network": "Network", "general": "General"}
+        win._monitors_page = None
+        HyprModWindow.show_page(win, "network")
+        HyprModWindow.show_page(win, "general")
+        HyprModWindow.show_page(win, "network")
+        assert win._network_page.ensure_loaded.call_count == 2
+
+    def test_monitor_preview_blocks_network_observation(self):
+        win = MagicMock()
+        win._page_titles = {"network": "Network"}
+        win._monitors_page.is_confirm_pending.return_value = True
+        HyprModWindow.show_page(win, "network")
+        win._network_page.ensure_loaded.assert_not_called()
+
+    def test_audio_navigation_refreshes_on_each_entry(self):
+        win = MagicMock()
+        win._page_titles = {"audio": "Audio", "general": "General"}
+        win._monitors_page = None
+        HyprModWindow.show_page(win, "audio")
+        HyprModWindow.show_page(win, "general")
+        HyprModWindow.show_page(win, "audio")
+        assert win._audio_page.ensure_loaded.call_count == 2
+        win._audio_page.refresh.assert_not_called()
+
+    def test_monitor_preview_blocks_audio_observation(self):
+        win = MagicMock()
+        win._page_titles = {"audio": "Audio"}
+        win._monitors_page.is_confirm_pending.return_value = True
+        HyprModWindow.show_page(win, "audio")
+        win._audio_page.ensure_loaded.assert_not_called()
 
     def test_health_navigation_ensures_lazy_load(self):
         win = MagicMock()

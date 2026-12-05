@@ -200,6 +200,8 @@ class Sidebar:
         add_row(display, "monitors", "Monitors", MONITORS_ICON)
 
         devices = new_category("Devices")
+        add_row(devices, "audio", "Audio", "audio-speakers-symbolic")
+        add_row(devices, "network", "Network", "network-wired-symbolic")
         add_row(devices, "input", "Input", "input-mouse-symbolic")
         add_row(devices, "cursor", "Cursor", "hyprmod-cursor-symbolic")
         add_row(devices, "bluetooth", "Bluetooth", "bluetooth-symbolic")
