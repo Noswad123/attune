@@ -118,14 +118,52 @@ def startup_assessment(monkeypatch, isolated_user_paths):
 @pytest.fixture(autouse=True)
 def audio_collectors(monkeypatch):
     sinks = (
-        audio.AudioSink(1, "speakers", "Speakers", True),
-        audio.AudioSink(2, "headphones", "Headphones", True),
+        audio.AudioSink(
+            1,
+            "speakers",
+            "Speakers",
+            True,
+            ("front-left", "front-right"),
+            (65536, 32768),
+            False,
+        ),
+        audio.AudioSink(
+            2,
+            "headphones",
+            "Headphones",
+            True,
+            ("front-left", "front-right"),
+            (32768, 32768),
+            False,
+        ),
     )
     collector = MagicMock(return_value=audio.AudioSnapshot(sinks, "speakers", "initial"))
     selector = MagicMock(return_value=audio.AudioSnapshot(sinks, "headphones", "selected"))
     monkeypatch.setattr(audio, "observe", collector)
     monkeypatch.setattr(audio, "select_default", selector)
     return collector, selector
+
+
+@pytest.fixture(autouse=True)
+def audio_level_writes(monkeypatch):
+    def result(target):
+        return audio.AudioSnapshot((target,), target.name, "levels")
+
+    def volume(target, percent, **kwargs):
+        maximum = (percent * audio.VOLUME_NORMAL + 50) // 100
+        old_maximum = max(target.volume)
+        levels = tuple(
+            value * maximum // old_maximum if old_maximum else maximum for value in target.volume
+        )
+        return result(replace(target, volume=levels))
+
+    volume_writer = MagicMock(side_effect=volume)
+    mute_writer = MagicMock(
+        side_effect=lambda target, muted, **kwargs: result(replace(target, muted=muted))
+    )
+    monkeypatch.setattr(audio, "set_volume", volume_writer)
+    monkeypatch.setattr(audio, "set_mute", mute_writer)
+    return volume_writer, mute_writer
 
 
 @pytest.fixture(autouse=True)
@@ -947,10 +985,52 @@ class TestWidgetSmoke:
         page._buttons[1].emit("clicked")
         _wait_for(lambda: not page._loading)
         selector.assert_called_once_with(
-            audio.AudioSink(2, "headphones", "Headphones", True), cancel_event=page._cancel_event
+            audio.AudioSink(
+                2,
+                "headphones",
+                "Headphones",
+                True,
+                ("front-left", "front-right"),
+                (32768, 32768),
+                False,
+            ),
+            cancel_event=page._cancel_event,
         )
         assert "Live selection verified" in page._status.get_label()
         assert page not in window.section_pages
+        assert window.has_dirty()
+        assert window.saved_values == saved
+        assert list(window._undo._undo_stack) == undo
+        assert not config.managed_path().exists()
+        window._set_editor_sensitive(True)
+
+    def test_audio_levels_are_explicit_and_preserve_compositor_drafts(
+        self, app, audio_level_writes
+    ):
+        volume_writer, mute_writer = audio_level_writes
+        window = HyprModWindow(application=app)
+        window._on_option_changed("decoration:rounding", 17)
+        saved = dict(window.saved_values)
+        undo = list(window._undo._undo_stack)
+        window.show_page("audio")
+        page = window._audio_page
+        assert page is not None
+        _wait_for(lambda: not page._loading)
+        volume_writer.assert_not_called()
+        mute_writer.assert_not_called()
+        window._set_editor_sensitive(False)
+        page._volume_scale.set_value(25)
+        volume_writer.assert_not_called()
+        page._volume_apply.emit("clicked")
+        _wait_for(lambda: not page._loading)
+        assert volume_writer.call_args.args[1] == 25
+        mute_writer.assert_not_called()
+        page._mute_button.emit("clicked")
+        _wait_for(lambda: not page._loading)
+        assert mute_writer.call_args.args[1] is True
+        assert mute_writer.call_args.args[0].volume == (16384, 8192)
+        assert volume_writer.call_count == mute_writer.call_count == 1
+        assert window.get_visible_dialog() is None
         assert window.has_dirty()
         assert window.saved_values == saved
         assert list(window._undo._undo_stack) == undo

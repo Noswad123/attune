@@ -173,10 +173,19 @@ Things to avoid:
 - The user selected native Audio output selection as the first unified settings
   slice. Devices -> Audio uses one bounded `pactl` adapter, transient observations
   and explicit live default selection, outside all compositor draft/save/undo units.
-  Only `set-default-sink` is admitted as an audio write; revalidate sink index/name
-  and availability before it and verify fresh default evidence after it. No writes
-  on page build/entry/refresh, volume/mute normalization, ports/profiles, microphones,
-  explicit stream moves, audio preference files, installs or service control.
+  The user then selected current-default volume/mute controls. Admitted writes are
+  `set-default-sink`, explicit `set-sink-volume` and absolute `set-sink-mute` only.
+  The 0–100 slider stages a value; Apply volume is the write action. Mute uses
+  clicked, not a programmatic active-state notification. Revalidate identity and
+  availability before writes; level actions also bind channel map/current default.
+  Preserve fresh channel proportions, and never implicitly unmute on a volume
+  action or change levels on mute/default selection. Observe boosts without
+  normalization; only explicit Apply may reduce them into the selected 0–100 range.
+  Pactl v17 supports at most 31 per-channel volume arguments: 32-channel outputs
+  remain observable/muteable/selectable, but volume adjustment is visibly unavailable.
+  Verify fresh results and unchanged other state, reporting uncertain outcomes
+  without repair/retry. No writes on build/entry/refresh, and no profile/port or
+  microphone controls, explicit stream moves, preference files, installs or service control.
   Default requests do not promise existing playback routing or cross-restart
   persistence. Backend/schema and failure tests must remain offline/mocked; live
   audio/UI checks need separate operator permission. Missing historical System

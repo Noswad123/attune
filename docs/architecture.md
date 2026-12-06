@@ -117,7 +117,9 @@ and `PULSE_RUNTIME_PATH`; custom endpoints must use `PULSE_SERVER`. Missing sess
 context fails before spawning. Connecting may still trigger externally configured
 socket activation; this is not a guarantee that a server connection is inert.
 Snapshots contain sink index/name identity, literal labels, port-derived selection
-availability, observed default and timestamp. Unknown port availability is not a
+availability, ordered channel map/raw levels, strict boolean mute, observed default
+and timestamp. Channel keys must align with the map; do not parse localized percent
+strings. Unknown port availability is not a
 known disconnection; a suspended sink is not automatically unavailable. Empty and
 unlisted-default states remain visible rather than choosing a replacement.
 
@@ -137,9 +139,47 @@ operation-bound; retired row callbacks cannot select. Failed refresh/action reta
 stale observations with selection disabled until a fresh successful read. Closing
 cancels without joining GTK. Attune and Waybar observe the same server independently;
 there is no shared audio-state ledger, bar reload or implicit level normalization.
-Volume/mute, microphone, profile/port changes and service administration are outside
-this slice. All automated audio interactions are mocked; live compatibility and
+Microphone, profile/port changes and service administration remain outside this
+slice. All automated audio interactions are mocked; live compatibility and
 playback behavior require separately authorized validation.
+
+#### Current-default volume and mute
+
+The selected extension controls only the observed current default, not every sink.
+The slider stages an integer 0–100 percentage; only **Apply volume** sends a volume
+request. A Gtk.ToggleButton handles Mute through `clicked`, not `toggled`, so
+programmatic `set_active` does not send a mute request. Programmatic scale changes
+only update a staged label. Existing boosts are displayed from actual raw levels;
+the slider may render at 100 for an above-100 observation, with explicit guidance
+that boost is unchanged until Apply. This is not a hidden clamp or new boost control.
+
+New level actions require the selected index/name/channel map to remain available
+and current default during preflight. They address that named sink, not a dynamic
+default alias. Percentages use `PA_VOLUME_NORM = 65536` for 100%. Scale each channel
+relative to the fresh maximum using `pa_cvolume_scale`-style integer proportions to
+preserve fresh balance. All-zero levels have no defined balance; an explicit
+positive setting initializes channels equally. Zero volume does not imply mute.
+The requested percentage is bounded to 0–100, but observation accepts boosted
+raw levels without rewriting them.
+
+Volume writes one absolute raw integer per channel through `set-sink-volume` and
+never sends mute/default/stream commands. Mute uses absolute `1`/`0`, never a
+state-relative toggle, and never sends volume commands. Each action reobserves and
+verifies the same identity/default/map, requested state and untouched other state;
+verified no-ops are read-only. Exact raw-level verification can report uncertainty
+on server quantization or concurrent-client changes, not silently repair them.
+Neither preflight nor post-verification makes separate server requests atomic.
+
+PulseAudio v17's `parse_volumes` rejects `n >= PA_CHANNELS_MAX`, so the client
+supports at most **31** per-channel volume arguments despite valid **32**-channel
+observations. Those outputs retain mute/default-selection controls and visible
+levels; Scale/Apply is disabled with guidance, and direct non-noop requests fail
+before mutation dispatch. Do not split writes or collapse unequal channels.
+
+The page shares the existing single worker, cancellation, operation/generation
+guards and stale-state handling across default/volume/mute actions. Retired widgets
+cannot mutate a new default or act after close. No level state is added to compositor
+Pending/Save/Undo, preference files or a second shared ledger with Waybar.
 
 ### Bluetooth manager handoff
 

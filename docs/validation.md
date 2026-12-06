@@ -5,6 +5,54 @@ M0 checks in [ROADMAP.md](../ROADMAP.md) remain pending explicit manual acceptan
 
 ## Current status
 
+### Audio volume and mute: scoped checks passed
+
+The user selected current-default volume/mute controls after choosing to leave the
+existing Bluetooth handoff unchanged. The volume slider stages 0–100%; explicit
+Apply writes it live. Mute toggles only on activation, not programmatic updates.
+Boosted observations remain unchanged until explicit volume Apply, which preserves
+fresh channel proportions and mute. Mute changes preserve raw levels.
+
+Validation used a disposable snapshot of `bac304f` plus the local Audio changes:
+
+- Locked/hash-verified **Ruff 0.15.13** check passed; format left all **231 Python
+  files unchanged** on the final run.
+- Cached npm **Pyright 1.1.414**: **0 errors, 218 GI warnings**; not warning-free
+  or lock-exact Pyright 1.1.409 validation.
+- `pytest tests/test_audio.py tests/test_network.py tests/test_focused_ui.py
+  tests/test_focused_window.py -q -ra --tb=short`: **428 passed in 1.53 seconds**.
+- Four opt-in Broadway files (`test_audio_page_gui.py`, `test_network_page_gui.py`,
+  `test_bluetooth_page_gui.py`, `test_gui_smoke.py`): **133 passed, 2 skipped,
+  726 warnings in 8.37 seconds**. Existing restoration skips and GI/Python/GTK
+  deprecations remain, not a warning-free or all-GUI-suites result.
+- The historical filesystem-heavy full suite was **not rerun for this increment**.
+  This is scoped evidence, not a new full-suite pass or an extension of a previous
+  waiver. Earlier interrupted and targeted-continuation results below remain history.
+
+Initial Pyright found a missing explicit boolean narrowing at the external JSON
+boundary; it was corrected without asserts or diagnostic suppression. Snapshot
+format diffs were applied through reviewed patches before the passing final run.
+Source review found pactl v17 rejects 32 per-channel volume arguments: 31-channel
+volume succeeds in fixtures, while 32-channel non-noop writes are refused before
+dispatch and explained in the UI. Valid 32-channel observation, mute and default
+selection remain covered. All audio subprocesses and UI mutators were mocked.
+
+The setup reused verified caches and the prior isolated-runtime pattern: Python
+3.14.10, GI 3.58.1, Cairo 1.29.2, GTK 4.24/libadwaita 1.10, real default GI stub
+variants, a temporary system-site venv, private DBus/Broadway pathname sockets, and
+disabled host audio/system-bus/compositor endpoints. Missing native libraries were
+unpacked from signature-verified cached packages into the run, not installed.
+`uv` remained unavailable, so direct tools are qualified equivalents, not a claimed
+successful `uv sync` or prepared checkout `.venv`. No new downloads were needed.
+
+All HOME/XDG/TMPDIR/cache/native/test outputs stayed in unique disk-backed runs
+under `~/.cache/agent-test-runs`. Owned children were stopped/reaped before exact
+directory cleanup after both attempts. The small orchestration helper was removed
+after validation; shared package caches and session history were preserved.
+No workstation app launch, live audio read/write, network change, installation,
+commit or push occurred. Live server rounding, device and playback behavior remain
+unverified and require separately authorized runtime checks.
+
 ### Network: implemented, focused checks passed, full-suite incomplete
 
 Devices -> Network observes devices/configured profiles and explicitly activates
@@ -34,9 +82,53 @@ including the accepted Audio overlay. Ruff made no changes to that final snapsho
   The retained bounded tail does not supply a completed failure/pass summary.
   No complete full-suite pass, diagnosis of an Audio/Network regression, or waiver
   for this Network delivery is claimed. No tests were disabled to obtain the
-  focused results. A longer rerun or investigation remains separate follow-up.
+  focused results. The targeted continuation below checks the unfinished groups
+  without rerunning the earlier suite or inferring its discarded results.
 - Independent final source review found no remaining material P1/P2 issues after
   the cleanup correction below. `git diff --check` also passed.
+
+#### Targeted continuation at bac304f
+
+The user requested continuation after committing Audio/Network as
+`bac304f1880c302d68ea9e2473c21abb844c7717`. The checkout was clean when frozen into
+the follow-up snapshot. No application or test source was changed for this pass.
+
+The old timeout identified the test active when the overall budget expired,
+not a proven hang in that case. The matrix has 61 failure indices times two
+actions, with real fsyncs, repeated durable-store/evidence validation and compiler
+subprocesses. The restore-history cap tests also repeatedly construct/validate
+33 journals, not 1,000 journals. Those costs are source-supported; filesystem
+latency/contention as an explanation for historical timing differences was not
+benchmarked and remains a hypothesis.
+
+Only the unfinished matrix indices 30 through 60 and the subsequent five test
+files were selected. Groups ran serially in the same isolated snapshot with unique
+basetemp/cache directories and individual deadlines, using `pytest -q -rA --tb=short
+--durations=20 --durations-min=0.1`. No automatic retries or permanent test skips:
+
+| Group | Exact selection | Result | Pytest elapsed |
+| --- | --- | --- | --- |
+| Fsync 30-39 | Both publish/rollback node IDs for each index | 20 passed, exit 0 | 46.50s |
+| Fsync 40-49 | Both publish/rollback node IDs for each index | 20 passed, exit 0 | 60.76s |
+| Fsync 50-60 | Both publish/rollback node IDs for each index | 22 passed, exit 0 | 73.20s |
+| Store | `tests/test_transaction_store.py` | 102 passed, exit 0 | 50.27s |
+| Tail | `test_transaction_records.py`, `test_v1_compatibility.py`, `test_window_rules.py`, `test_workspaces.py`, all under `tests/` | 247 passed, exit 0 | 4.51s |
+
+All five groups completed within their 300/300/300/300/180-second bounds: **411
+additional targeted tests passed**. The previously active `[30-publish]` case is
+among those passes. This establishes completed pending coverage, not a complete
+uninterrupted suite pass or proof that all earlier discarded results passed. The
+earlier Network/focused/GUI results remain separate evidence, not a summed full-suite
+total. Lint/type/GUI checks were not repeated because this pass changed no feature
+code. Earlier full-suite and live-verification qualifications remain visible.
+
+The run used the same isolated dependency/runtime setup below. Generated output
+was drained into bounded 1 MiB tails; the tail group's large output was not saved
+as an unbounded log. Owned children were stopped/reaped and the exact run directory
+removed. The temporary rerun helper was removed after these groups completed;
+shared package caches and saved session history were left untouched.
+
+#### Original check fixes and isolation
 
 Initial checks caught a real libnm/GObject method-name collision:
 `NM.Device.disconnect` is a network operation, not signal cleanup. The service now
@@ -72,9 +164,10 @@ compositor endpoints were disabled. Every test NM.Client/service interaction was
 mocked, including full-window navigation. Owned processes were stopped/reaped and
 all run directories removed after success/failure/timeout. Core dumps were disabled
 and output retained in bounded memory, not bulk `/tmp` logs. Reusable verified
-archives remain in `~/.cache/attune-validation-packages`. The bounded rerun helper
-`~/.cache/agent-test-runs/attune-network-validation.py` is retained for the unresolved
-full-suite check; remove it when that follow-up is resolved.
+archives remain in `~/.cache/attune-validation-packages`. The bounded helper formerly
+at `~/.cache/agent-test-runs/attune-network-validation.py` was removed after the
+targeted continuation. That cleanup does not resolve the original full-suite
+evidence limitation or authorize another run automatically.
 
 No workstation Attune launch, live NetworkManager query, connection change,
 credential access, service control or system package installation occurred. Live

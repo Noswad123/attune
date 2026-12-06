@@ -31,9 +31,25 @@ def sink_record():
         "name": "alsa_output.test",
         "description": "Speakers",
         "state": "SUSPENDED",
+        "channel_map": "front-left,front-right",
+        "volume": {"front-left": {"value": 65536}, "front-right": {"value": 32768}},
+        "mute": False,
         "active_port": "analog-output",
         "ports": [{"name": "analog-output", "availability": "availability unknown"}],
     }
+
+
+@pytest.fixture
+def target():
+    return audio.AudioSink(
+        7,
+        "alsa_output.test",
+        "Old label",
+        True,
+        ("front-left", "front-right"),
+        (65536, 32768),
+        False,
+    )
 
 
 @pytest.fixture
@@ -72,7 +88,17 @@ class TestObservation:
         responses, calls = scripted
         observation(responses, [sink_record])
         snapshot = audio.observe()
-        assert snapshot.sinks == (audio.AudioSink(7, "alsa_output.test", "Speakers", True),)
+        assert snapshot.sinks == (
+            audio.AudioSink(
+                7,
+                "alsa_output.test",
+                "Speakers",
+                True,
+                ("front-left", "front-right"),
+                (65536, 32768),
+                False,
+            ),
+        )
         assert snapshot.default_name == "alsa_output.test"
         assert datetime.fromisoformat(snapshot.observed_at).tzinfo == UTC
         assert calls == [
@@ -150,7 +176,10 @@ class TestObservation:
         with pytest.raises(audio.AudioError, match="duplicate"):
             audio.observe()
 
-    @pytest.mark.parametrize("field", ["index", "name", "description", "ports", "active_port"])
+    @pytest.mark.parametrize(
+        "field",
+        ["index", "name", "description", "ports", "active_port", "channel_map", "volume", "mute"],
+    )
     def test_missing_sink_fields(self, scripted, sink_record, field):
         del sink_record[field]
         observation(scripted[0], [sink_record])
@@ -198,10 +227,6 @@ class TestObservation:
 
 
 class TestSelection:
-    @pytest.fixture
-    def target(self):
-        return audio.AudioSink(7, "alsa_output.test", "Old label", True)
-
     def test_verified_selection_ignores_description_changes(self, scripted, sink_record, target):
         responses, calls = scripted
         observation(responses, [sink_record], "other")
@@ -325,6 +350,432 @@ class TestSelection:
         assert len(scripted[1]) == 4
 
 
+def with_levels(record, volume, muted=False):
+    return {
+        **record,
+        "volume": {
+            channel: {"value": value}
+            for channel, value in zip(record["channel_map"].split(","), volume, strict=True)
+        },
+        "mute": muted,
+    }
+
+
+class TestLevelSchema:
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("channel_map", None),
+            ("channel_map", []),
+            ("channel_map", ""),
+            ("channel_map", "front-left,front-left"),
+            ("channel_map", "front-left, front-right"),
+            ("channel_map", "stereo"),
+            ("channel_map", "unknown"),
+            ("channel_map", "aux32"),
+            ("volume", []),
+            ("volume", {}),
+            ("volume", {"error": "invalid"}),
+            ("volume", {"front-left": {"value": 1}}),
+            ("volume", {"front-left": {"value": 1}, "front-right": None}),
+            ("volume", {"front-left": {}, "front-right": {"value": 1}}),
+            ("mute", 0),
+            ("mute", 1),
+            ("mute", "false"),
+            ("mute", None),
+        ],
+    )
+    def test_rejects_unsupported_schema(self, scripted, sink_record, field, value):
+        observation(scripted[0], [{**sink_record, field: value}])
+        with pytest.raises(audio.AudioError):
+            audio.observe()
+        assert all("--format=json" in call for call in scripted[1])
+
+    @pytest.mark.parametrize("value", [True, False, -1, 0x80000000, 0xFFFFFFFF, 1.5, "65536", None])
+    def test_invalid_raw_volume(self, scripted, sink_record, value):
+        observation(scripted[0], [with_levels(sink_record, (value, 32768))])
+        with pytest.raises(audio.AudioError):
+            audio.observe()
+
+    @pytest.mark.parametrize("channel_map", ["", "unknown", "aux32", "front-left,front-left"])
+    def test_invalid_positions_even_with_matching_volume_keys(
+        self, scripted, sink_record, channel_map
+    ):
+        record = {**sink_record, "channel_map": channel_map}
+        observation(scripted[0], [with_levels(record, (1,) * len(channel_map.split(",")))])
+        with pytest.raises(audio.AudioError, match="unsupported audio channel map"):
+            audio.observe()
+
+    @pytest.mark.parametrize("count", [1, 32, 33])
+    def test_channel_limits(self, scripted, sink_record, count):
+        channels = [f"aux{i}" for i in range(min(count, 32))]
+        if count == 33:
+            channels.append("mono")
+        record = {**sink_record, "channel_map": ",".join(channels)}
+        observation(scripted[0], [with_levels(record, (12345,) * count)])
+        if count == 33:
+            with pytest.raises(audio.AudioError):
+                audio.observe()
+        else:
+            sink = audio.observe().sinks[0]
+            assert sink.channels == tuple(channels)
+            assert sink.volume == (12345,) * count
+            assert sink.muted is False
+
+    def test_volume_keys_need_not_follow_map_order(self, scripted, sink_record):
+        sink_record["volume"] = {
+            "front-right": {"value": 32768, "value_percent": "wrong", "db": None},
+            "front-left": {"value": 65536, "value_percent": "wrong", "db": None},
+        }
+        observation(scripted[0], [sink_record])
+        assert audio.observe().sinks[0].volume == (65536, 32768)
+
+    def test_duplicate_volume_json_key_rejected(self, scripted, sink_record):
+        observation(scripted[0], [sink_record])
+        scripted[0][1] = (
+            json.dumps([sink_record])
+            .replace(
+                '"front-left": {"value": 65536}',
+                '"front-left": {"value": 65536}, "front-left": {"value": 1}',
+            )
+            .encode()
+        )
+        with pytest.raises(audio.AudioError, match="duplicate"):
+            audio.observe()
+
+    @pytest.mark.parametrize("value", [98304, 0x7FFFFFFF])
+    def test_observation_preserves_boost_exactly(self, scripted, sink_record, value):
+        observation(scripted[0], [with_levels(sink_record, (value, 12345), True)])
+        sink = audio.observe().sinks[0]
+        assert sink.volume == (value, 12345)
+        assert sink.muted is True
+        assert len(scripted[1]) == 3
+
+
+class TestOutputControls:
+    @pytest.mark.parametrize("muted", [False, True])
+    @pytest.mark.parametrize(
+        ("fresh", "percent", "expected"),
+        [
+            ((65536, 32768), 50, (32768, 16384)),
+            ((98304, 24576), 100, (65536, 16384)),
+            ((0, 65536), 25, (0, 16384)),
+            ((0, 0), 50, (32768, 32768)),
+            ((65536, 32768), 0, (0, 0)),
+            ((3, 2), 1, (655, 436)),
+            ((100, 100), 33, (21627, 21627)),
+        ],
+    )
+    def test_volume_uses_fresh_ratios_absolute_raw_argv_and_preserves_mute(
+        self, scripted, sink_record, target, muted, fresh, percent, expected
+    ):
+        responses, calls = scripted
+        observation(responses, [with_levels(sink_record, fresh, muted)])
+        responses.append(b"")
+        observation(responses, [with_levels(sink_record, expected, muted)])
+        result = audio.set_volume(target, percent)
+        assert result.sinks[0].volume == expected
+        assert result.sinks[0].muted is muted
+        assert calls[3] == [
+            "pactl",
+            "--",
+            "set-sink-volume",
+            target.name,
+            *(str(v) for v in expected),
+        ]
+        assert len(calls) == 7
+        assert all("--format=json" in call for call in calls[:3] + calls[4:])
+        assert not responses
+
+    @pytest.mark.parametrize("muted", [False, True])
+    def test_absolute_mute_preserves_fresh_boost_and_balance(
+        self, scripted, sink_record, target, muted
+    ):
+        responses, calls = scripted
+        fresh = (98304, 12345)
+        observation(responses, [with_levels(sink_record, fresh, not muted)])
+        responses.append(b"")
+        observation(responses, [with_levels(sink_record, fresh, muted)])
+        result = audio.set_mute(target, muted)
+        assert result.sinks[0].volume == fresh
+        assert result.sinks[0].muted is muted
+        assert calls[3] == ["pactl", "--", "set-sink-mute", target.name, "1" if muted else "0"]
+        assert len(calls) == 7
+        assert all("--format=json" in call for call in calls[:3] + calls[4:])
+        assert not responses
+
+    @pytest.mark.parametrize("count", [1, 4, 31])
+    def test_volume_scales_every_channel_in_map_order(self, scripted, sink_record, target, count):
+        channels = tuple(f"aux{i}" for i in range(count))
+        record = {**sink_record, "channel_map": ",".join(channels)}
+        fresh = tuple(65536 * (i + 1) for i in range(count))
+        expected = tuple(v * 32768 // max(fresh) for v in fresh)
+        target = replace(target, channels=channels, volume=fresh)
+        observation(scripted[0], [with_levels(record, fresh)])
+        scripted[0].append(b"")
+        observation(scripted[0], [with_levels(record, expected)])
+        assert audio.set_volume(target, 50).sinks[0].volume == expected
+        assert scripted[1][3] == [
+            "pactl",
+            "--",
+            "set-sink-volume",
+            target.name,
+            *(str(v) for v in expected),
+        ]
+        assert len(scripted[1]) == 7
+
+    @pytest.fixture
+    def wide_output(self, sink_record, target):
+        channels = tuple(f"aux{i}" for i in range(32))
+        volume = tuple(65536 - i * 1024 for i in range(32))
+        record = with_levels({**sink_record, "channel_map": ",".join(channels)}, volume)
+        return record, replace(target, channels=channels, volume=volume)
+
+    @pytest.mark.parametrize("percent", [0, 50])
+    def test_32_channel_volume_change_refuses_before_dispatch(self, scripted, wide_output, percent):
+        record, target = wide_output
+        observation(scripted[0], [record])
+        assert audio.MAX_VOLUME_CHANNELS == 31
+        with pytest.raises(audio.AudioError, match="at most 31 channels") as error:
+            audio.set_volume(target, percent)
+        assert "unknown" not in str(error.value)
+        assert "may have applied" not in str(error.value)
+        assert scripted[1] == [
+            ["pactl", "--format=json", "--", "info"],
+            ["pactl", "--format=json", "--", "list", "sinks"],
+            ["pactl", "--format=json", "--", "info"],
+        ]
+        assert not scripted[0]
+
+    def test_32_channel_volume_noop_returns_fresh_readonly_state(self, scripted, wide_output):
+        record, target = wide_output
+        observation(scripted[0], [record])
+        stale = replace(target, volume=(0,) * 32)
+        assert audio.set_volume(stale, 100).sinks[0].volume == target.volume
+        assert len(scripted[1]) == 3
+        assert all("--format=json" in call for call in scripted[1])
+        assert not scripted[0]
+
+    @pytest.mark.parametrize("muted", [False, True])
+    def test_32_channel_mute_remains_supported(self, scripted, wide_output, muted):
+        record, target = wide_output
+        observation(scripted[0], [{**record, "mute": not muted}])
+        scripted[0].append(b"")
+        observation(scripted[0], [{**record, "mute": muted}])
+        sink = audio.set_mute(target, muted).sinks[0]
+        assert sink.channels == target.channels
+        assert sink.volume == target.volume
+        assert sink.muted is muted
+        assert scripted[1][3] == [
+            "pactl",
+            "--",
+            "set-sink-mute",
+            target.name,
+            "1" if muted else "0",
+        ]
+        assert len(scripted[1]) == 7
+        assert not scripted[0]
+
+    def test_32_channel_default_selection_remains_supported(self, scripted, wide_output):
+        record, target = wide_output
+        observation(scripted[0], [record], "other")
+        scripted[0].append(b"")
+        observation(scripted[0], [record])
+        result = audio.select_default(target)
+        assert result.default_name == target.name
+        assert result.sinks[0].channels == target.channels
+        assert result.sinks[0].volume == target.volume
+        assert result.sinks[0].muted is False
+        assert scripted[1][3] == ["pactl", "--", "set-default-sink", target.name]
+        assert len(scripted[1]) == 7
+        assert not scripted[0]
+
+    @pytest.mark.parametrize("action,value", [(audio.set_volume, 50), (audio.set_mute, True)])
+    def test_leading_dash_name_is_not_an_option(self, scripted, sink_record, target, action, value):
+        target = replace(target, name="--help")
+        record = {**sink_record, "name": target.name}
+        observation(scripted[0], [record], target.name)
+        scripted[0].append(b"")
+        post = with_levels(
+            record,
+            (32768, 16384) if action is audio.set_volume else target.volume,
+            action is audio.set_mute,
+        )
+        observation(scripted[0], [post], target.name)
+        action(target, value)
+        assert scripted[1][3][:4] == [
+            "pactl",
+            "--",
+            "set-sink-volume" if action is audio.set_volume else "set-sink-mute",
+            "--help",
+        ]
+        assert len(scripted[1]) == 7
+
+    @pytest.mark.parametrize(
+        ("action", "value", "fresh", "muted"),
+        [
+            (audio.set_volume, 50, (32768, 12345), False),
+            (audio.set_volume, 0, (0, 0), True),
+            (audio.set_mute, True, (98304, 12345), True),
+            (audio.set_mute, False, (98304, 12345), False),
+        ],
+    )
+    def test_noop_requires_fresh_requested_state(
+        self, scripted, sink_record, target, action, value, fresh, muted
+    ):
+        observation(scripted[0], [with_levels(sink_record, fresh, muted)])
+        result = action(target, value)
+        assert result.sinks[0].volume == fresh
+        assert result.sinks[0].muted is muted
+        assert len(scripted[1]) == 3
+        assert not scripted[0]
+
+    @pytest.mark.parametrize("value", [True, False, -1, 101, 1.0, "50", None])
+    def test_invalid_percent_never_reads(self, scripted, target, value):
+        with pytest.raises(audio.AudioError, match="integer from 0 to 100"):
+            audio.set_volume(target, value)
+        assert scripted[1] == []
+
+    @pytest.mark.parametrize("value", [0, 1, "toggle", "true", None])
+    def test_invalid_mute_never_reads(self, scripted, target, value):
+        with pytest.raises(audio.AudioError, match="boolean"):
+            audio.set_mute(target, value)
+        assert scripted[1] == []
+
+    @pytest.mark.parametrize("action,value", [(audio.set_volume, 50), (audio.set_mute, True)])
+    @pytest.mark.parametrize(
+        "change", ["gone", "index", "name", "unavailable", "default", "no-default", "map"]
+    )
+    def test_preflight_refuses_stale_or_nondefault_without_write(
+        self, scripted, sink_record, target, action, value, change
+    ):
+        record = {**sink_record}
+        if change == "index":
+            record["index"] = 8
+        elif change == "name":
+            record["name"] = "new_identity"
+        elif change == "unavailable":
+            record["ports"] = [{"name": "analog-output", "availability": "not available"}]
+        elif change == "map":
+            record["channel_map"] = "front-right,front-left"
+        default = "other" if change == "default" else "" if change == "no-default" else target.name
+        observation(scripted[0], [] if change == "gone" else [record], default)
+        with pytest.raises(audio.AudioError, match="Refresh first"):
+            action(target, value)
+        assert len(scripted[1]) == 3
+        assert not scripted[0]
+
+    @pytest.mark.parametrize("action,value", [(audio.set_volume, 50), (audio.set_mute, True)])
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"name": "@DEFAULT_SINK@"},
+            {"index": True},
+            {"available": 1},
+            {"channels": ("front-left", "front-left")},
+            {"channels": []},
+            {"volume": (True, 32768)},
+            {"volume": (65536,)},
+            {"muted": 0},
+        ],
+    )
+    def test_invalid_target_never_reads(self, scripted, target, action, value, changes):
+        with pytest.raises(audio.AudioError):
+            action(replace(target, **changes), value)
+        assert scripted[1] == []
+
+    @pytest.mark.parametrize("action,value", [(audio.set_volume, 50), (audio.set_mute, True)])
+    @pytest.mark.parametrize(
+        "change", ["default", "gone", "index", "name", "unavailable", "map", "volume", "mute"]
+    )
+    def test_post_mismatch_is_uncertain_without_repair(
+        self, scripted, sink_record, target, action, value, change
+    ):
+        observation(scripted[0], [sink_record])
+        scripted[0].append(b"")
+        post = with_levels(
+            sink_record,
+            (32768, 16384) if action is audio.set_volume else (65536, 32768),
+            action is audio.set_mute,
+        )
+        if change == "index":
+            post["index"] = 8
+        elif change == "name":
+            post["name"] = "reused_index"
+        elif change == "unavailable":
+            post["ports"] = [{"name": "analog-output", "availability": "not available"}]
+        elif change == "map":
+            post["channel_map"] = "front-right,front-left"
+        elif change == "volume":
+            post["volume"]["front-right"]["value"] += 2
+        elif change == "mute":
+            post["mute"] = not post["mute"]
+        observation(
+            scripted[0],
+            [] if change == "gone" else [post],
+            "other" if change == "default" else target.name,
+        )
+        with pytest.raises(audio.AudioError, match="unknown and may have applied"):
+            action(target, value)
+        assert len(scripted[1]) == 7
+        assert not scripted[0]
+
+    @pytest.mark.parametrize("action,value", [(audio.set_volume, 50), (audio.set_mute, True)])
+    @pytest.mark.parametrize("stage", ["preflight", "write", "post-read"])
+    @pytest.mark.parametrize("reason", ["failed", "timed out", "cancelled", "cleanup unknown"])
+    def test_failure_is_uncertain_only_after_dispatch(
+        self, scripted, sink_record, target, action, value, stage, reason
+    ):
+        if stage != "preflight":
+            observation(scripted[0], [sink_record])
+        if stage == "post-read":
+            scripted[0].append(b"")
+        scripted[0].append(audio.AudioError(reason))
+        with pytest.raises(audio.AudioError) as error:
+            action(target, value)
+        assert ("may have applied" in str(error.value)) is (stage != "preflight")
+        assert len(scripted[1]) == {"preflight": 1, "write": 4, "post-read": 5}[stage]
+        assert not scripted[0]
+
+    @pytest.mark.parametrize("action,value", [(audio.set_volume, 50), (audio.set_mute, True)])
+    @pytest.mark.parametrize("stage", ["before", "preflight", "write"])
+    def test_cancellation_does_not_retry(self, scripted, sink_record, target, action, value, stage):
+        event = threading.Event()
+
+        def cancelled_info():
+            event.set()
+            return {"default_sink_name": target.name}
+
+        def cancelled_write():
+            event.set()
+            return b""
+
+        if stage == "before":
+            event.set()
+        else:
+            observation(scripted[0], [sink_record])
+            if stage == "preflight":
+                scripted[0][-1] = cancelled_info
+            else:
+                scripted[0].append(cancelled_write)
+        with pytest.raises(audio.AudioError) as error:
+            action(target, value, cancel_event=event)
+        assert ("may have applied" in str(error.value)) is (stage == "write")
+        assert len(scripted[1]) == {"before": 0, "preflight": 3, "write": 4}[stage]
+        assert not scripted[0]
+
+    def test_selection_does_not_copy_or_normalize_boost(self, scripted, sink_record, target):
+        fresh = with_levels(sink_record, (98304, 12345), True)
+        observation(scripted[0], [fresh], "other")
+        scripted[0].append(b"")
+        observation(scripted[0], [fresh])
+        sink = audio.select_default(target).sinks[0]
+        assert sink.volume == (98304, 12345)
+        assert sink.muted is True
+        assert scripted[1][3] == ["pactl", "--", "set-default-sink", target.name]
+        assert len(scripted[1]) == 7
+
+
 @pytest.fixture
 def child(monkeypatch):
     process = MagicMock()
@@ -375,6 +826,8 @@ class TestBoundedChild:
             ["pactl", "--format=json", "--", "info"],
             ["pactl", "--format=json", "--", "list", "sinks"],
             ["pactl", "--", "set-default-sink", "--help"],
+            ["pactl", "--", "set-sink-volume", "--help", "65536", "32768"],
+            ["pactl", "--", "set-sink-mute", "--help", "1"],
         ],
     )
     @pytest.mark.parametrize(
@@ -448,7 +901,15 @@ class TestBoundedChild:
             return process
 
         popen.side_effect = spawn
-        target = audio.AudioSink(7, sink_record["name"], "Old label", True)
+        target = audio.AudioSink(
+            7,
+            sink_record["name"],
+            "Old label",
+            True,
+            ("front-left", "front-right"),
+            (65536, 32768),
+            False,
+        )
         assert audio.select_default(target).default_name == target.name
         assert not responses
         commands = [call.args[0] for call in popen.call_args_list]
@@ -462,6 +923,40 @@ class TestBoundedChild:
                 "set-default-sink",
                 target.name,
             ]
+
+    @pytest.mark.parametrize("action,value", [(audio.set_volume, 50), (audio.set_mute, True)])
+    def test_public_controls_inject_server_in_every_command(
+        self, child, monkeypatch, sink_record, target, action, value
+    ):
+        responses = []
+        observation(responses, [sink_record])
+        responses.append(b"")
+        post = with_levels(
+            sink_record,
+            (32768, 16384) if action is audio.set_volume else target.volume,
+            action is audio.set_mute,
+        )
+        observation(responses, [post])
+        process, popen, chunks, _ = child
+        monkeypatch.setenv("PULSE_SERVER", "unix:/operator/native")
+
+        def spawn(*args, **kwargs):
+            response = responses.pop(0)
+            chunks[11] = [
+                response if isinstance(response, bytes) else json.dumps(response).encode(),
+                b"",
+            ]
+            chunks[12] = [b""]
+            return process
+
+        popen.side_effect = spawn
+        action(target, value)
+        commands = [call.args[0] for call in popen.call_args_list]
+        assert len(commands) == 7
+        assert all(command[1] == "--server=unix:/operator/native" for command in commands)
+        assert commands[3][2] == "--"
+        assert commands[3][4] == target.name
+        assert not responses
 
     @pytest.mark.parametrize("stream", [11, 12])
     def test_oversize_output_kills_and_reaps(self, child, monkeypatch, stream):

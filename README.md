@@ -30,12 +30,16 @@ Historical upstream releases remain in [CHANGELOG.md](CHANGELOG.md).
   authorization and existing desktop secret agents may still prompt. New profiles,
   Disconnect, VPN/hotspot, radio controls and IP/DNS editing are not included.
   See the [Network boundary](docs/architecture.md#network-existing-profile-activation).
-- Audio: **Devices -> Audio** lists system outputs and the observed default, with
-  an explicit **Use as default output** action inside Attune. Entry/Refresh only
-  read state. Requires JSON-capable `pactl` (Arch/CachyOS: `libpulse`) and a compatible
-  PulseAudio server or PipeWire Pulse service. Failed/stale results disable selection
-  until Refresh succeeds. Selection is live, not Pending/Save/Undo; Attune does not
-  change volume/mute, profiles, microphones or explicitly move playback streams.
+- Audio: **Devices -> Audio** lists outputs and the observed default, with
+  **Use as default output**, a current-default **0–100% volume slider + Apply volume**,
+  and a **Mute** toggle. Dragging stages a value; only Apply changes volume live.
+  Entry/Refresh and programmatic widget updates are read-only. Boosted levels are
+  shown unchanged until an explicit volume action; mute preserves levels, and
+  volume preserves channel balance and mute. Requires JSON-capable `pactl`
+  (Arch/CachyOS: `libpulse`) and a compatible PulseAudio server or PipeWire Pulse
+  service. Failed/stale results disable actions until Refresh succeeds. These
+  actions are live, not Pending/Save/Undo; no microphone, profile/port editing or
+  explicit playback-stream moves are added.
   Existing playback follows application/session policy. Live compatibility is not
   yet verified. See the [Audio boundary](docs/architecture.md#audio-output-selection).
   The adapter uses `PULSE_SERVER` or the session's `$XDG_RUNTIME_DIR/pulse/native`

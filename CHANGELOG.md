@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Current-output volume and mute
+
+- Extend **Devices -> Audio** with a 0–100% slider and explicit **Apply volume**,
+  plus a current-default **Mute** toggle. Opening/refreshing, staging volume or
+  updating widgets does not write audio state. Display existing boosts without
+  normalization; volume actions preserve fresh channel proportions/mute and mute
+  actions preserve levels. Recheck current-default identity/channel map before
+  writes and verify fresh results, with stale/uncertain states requiring Refresh.
+  Keep valid 32-channel observations/mute/default selection working while disabling
+  volume adjustment beyond pactl's 31-channel argument limit. No microphones,
+  profile/port controls, stream moves, new save units or Bluetooth work.
+
 ### Native Network configured-profile activation
 
 - Add **Devices -> Network** with device state, configured profiles and explicit
