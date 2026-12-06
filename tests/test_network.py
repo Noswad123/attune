@@ -1,5 +1,6 @@
 """Network tests use fake clients and bus-free local serialization only."""
 
+import ast
 import sys
 from copy import deepcopy
 from dataclasses import FrozenInstanceError, replace
@@ -18,6 +19,17 @@ WIRED = "802-3-ethernet"
 WIFI = "802-11-wireless"
 ROOT = "/org/freedesktop/NetworkManager/"
 UUID = "11111111-1111-4111-8111-111111111111"
+
+
+class State(IntEnum):
+    UNKNOWN = 0
+    ASLEEP = 10
+    DISCONNECTED = 20
+    DISCONNECTING = 30
+    CONNECTING = 40
+    CONNECTED_LOCAL = 50
+    CONNECTED_SITE = 60
+    CONNECTED_GLOBAL = 70
 
 
 class DeviceState(IntEnum):
@@ -143,6 +155,9 @@ class Device(Signals):
         self.active: Any = None
         self.connections = [connection]
         self.disconnect_calls = 0
+        self.disconnects = []
+        self.disconnect_finishes = 0
+        self.autoconnect = True
         self.aps = []
         self.last_scan = 990000
         self.active_ap = None
@@ -170,6 +185,18 @@ class Device(Signals):
 
     def get_managed(self):
         return self.managed
+
+    def get_autoconnect(self):
+        return self.autoconnect
+
+    def disconnect_async(self, cancellable, callback, data):
+        self.disconnects.append((cancellable, callback, data))
+
+    def disconnect_finish(self, result):
+        self.disconnect_finishes += 1
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     def get_state_reason(self):
         return self.reason
@@ -224,6 +251,7 @@ class Device(Signals):
 class Active(Signals):
     def __init__(self, device, connection):
         super().__init__()
+        self.path = ROOT + "ActiveConnection/1"
         self.state = ActiveState.ACTIVATING
         self.connection = connection
         self.devices = [device]
@@ -262,11 +290,61 @@ class Client(Signals):
         self.start_error: Exception | None = None
         self.joins = []
         self.join_finishes = 0
-        self.wireless = True
+        self.user_enabled = True
         self.hardware = True
+        self.kernel_sw_enabled = True
+        self.state = State.DISCONNECTED
+        self.networking_enabled = True
+        self.radio_requests = []
+        self.radio_finishes = 0
+
+    @property
+    def wireless(self):
+        flags = (self.user_enabled, self.hardware, self.kernel_sw_enabled)
+        return None if None in flags else all(flags)
+
+    @wireless.setter
+    def wireless(self, enabled):
+        # Legacy fixture assignments select the preference, never override rfkill flags.
+        self.user_enabled = enabled
+
+    def apply_radio_request(self):
+        if self.state == State.ASLEEP or not self.networking_enabled:
+            return
+        enabled = self.radio_requests[-1][3].unpack()
+        old_enabled = self.wireless
+        self.user_enabled = enabled
+        new_enabled = enabled and self.hardware
+        if new_enabled != old_enabled:
+            self.kernel_sw_enabled = new_enabled
+
+    def dbus_set_property(
+        self, path, interface, property_name, value, timeout, cancellable, callback, data
+    ):
+        self.radio_requests.append(
+            (path, interface, property_name, value, timeout, cancellable, callback, data)
+        )
+
+    def dbus_set_property_finish(self, result):
+        self.radio_finishes += 1
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def wireless_set_enabled(self, enabled):
+        pytest.fail("Optimistic void radio setter must never be used")
 
     def get_nm_running(self):
         return self.running
+
+    def get_state(self):
+        return self.state
+
+    def networking_get_enabled(self):
+        return self.networking_enabled
+
+    def networking_set_enabled(self, enabled):
+        pytest.fail("Attune must never enable networking or wake NetworkManager")
 
     def get_dbus_name_owner(self):
         return self.owner
@@ -354,6 +432,7 @@ def backend(monkeypatch):
         Object=SimpleNamespace(get_path=lambda obj: obj.path),
         DeviceType=SimpleNamespace(ETHERNET=1, WIFI=2),
         DeviceState=DeviceState,
+        State=State,
         ActiveConnectionState=ActiveState,
         ActiveConnectionStateReason=SimpleNamespace(NO_SECRETS=9, LOGIN_FAILED=10),
         DeviceStateReason=SimpleNamespace(NO_SECRETS=7),
@@ -1130,6 +1209,571 @@ class TestSafeErrors:
             *_, callback, data = backend.client.requests[0]
             callback(backend.client, error, data)
         assert expected in calls[0][1] and "PRIVATE" not in calls[0][1]
+
+
+class TestDisconnect:
+    def start(self, backend):
+        active = Active(backend.device, backend.connection)
+        active.state = ActiveState.ACTIVATED
+        backend.device.active = active
+        backend.device.state = DeviceState.ACTIVATED
+        backend.client.actives.append(active)
+        return observed(backend)
+
+    def request(self, backend, snapshot):
+        calls = []
+        backend.service.disconnect(snapshot, snapshot.devices[0], lambda *a: calls.append(a))
+        return calls
+
+    @pytest.mark.parametrize("kind", [WIRED, WIFI])
+    @pytest.mark.parametrize("ack_first", [True, False])
+    def test_ack_and_all_cached_postconditions_required(self, backend, kind, ack_first):
+        if kind == WIFI:
+            backend.device.kind, backend.device.interface = 2, "wlan0"
+            backend.connection.settings = Connection(WIFI).settings
+        before = deepcopy(backend.connection.settings)
+        snapshot = self.start(backend)
+        assert snapshot.devices[0].active_path == ROOT + "ActiveConnection/1"
+        calls = self.request(backend, snapshot)
+        cancel, callback, data = backend.device.disconnects[0]
+        if ack_first:
+            callback(backend.device, True, data)
+            assert not calls
+        backend.device.state = DeviceState.DISCONNECTED
+        backend.device.emit("notify::state")
+        assert not calls
+        backend.device.active = None
+        backend.device.emit("notify::active-connection")
+        assert not calls
+        backend.device.autoconnect = False
+        backend.device.emit("notify::autoconnect")
+        if not ack_first:
+            assert not calls
+            callback(backend.device, True, data)
+        assert len(calls) == 1 and calls[0][1] is None
+        assert calls[0][0].devices[0].autoconnect is False
+        assert backend.connection.settings == before
+        assert backend.client.connections == [backend.connection]
+        assert not backend.client.requests and not backend.client.joins
+        assert not backend.client.radio_requests and not backend.device.scans
+        cancel.cancel.assert_called_once()
+
+    @pytest.mark.parametrize("was_active", [True, False])
+    def test_fresh_inactive_is_readonly_noop_without_suppressing_autoconnect(
+        self, backend, was_active
+    ):
+        snapshot = self.start(backend) if was_active else observed(backend)
+        backend.device.active = None
+        backend.device.state = DeviceState.DISCONNECTED
+        calls = self.request(backend, snapshot)
+        assert len(calls) == 1 and calls[0][1] is None
+        assert calls[0][0].devices[0].autoconnect is True
+        assert not backend.device.disconnects
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "generation",
+            "owner",
+            "path",
+            "uuid",
+            "state",
+            "unavailable",
+            "managed",
+            "real",
+            "ports",
+            "controller",
+            "kind",
+            "interface",
+            "removed",
+            "appeared",
+        ],
+    )
+    def test_preflight_rejects_changed_or_unsupported_activity(self, backend, change):
+        snapshot = self.start(backend) if change != "appeared" else observed(backend)
+        if change == "generation":
+            snapshot = replace(snapshot)
+        elif change == "owner":
+            backend.client.owner = ":1.99"
+        elif change == "path":
+            backend.device.active.path = ROOT + "ActiveConnection/2"
+        elif change == "uuid":
+            backend.connection.settings["connection"]["uuid"] = (
+                "22222222-2222-4222-8222-222222222222"
+            )
+        elif change == "state":
+            backend.device.state = DeviceState.PREPARE
+        elif change == "unavailable":
+            backend.device.state = DeviceState.UNAVAILABLE
+        elif change == "managed":
+            backend.device.managed = False
+        elif change == "real":
+            backend.device.real = False
+        elif change == "ports":
+            backend.device.ports = [object()]
+        elif change == "controller":
+            backend.device.active.controller = object()
+        elif change == "kind":
+            backend.device.kind = 13
+        elif change == "interface":
+            backend.device.interface = "eth99"
+        elif change == "removed":
+            backend.client.devices.clear()
+        else:
+            backend.device.active = Active(backend.device, backend.connection)
+            backend.device.state = DeviceState.PREPARE
+        calls = self.request(backend, snapshot)
+        assert len(calls) == 1 and calls[0][1]
+        assert "uncertain" not in calls[0][1] and not backend.device.disconnects
+
+    @pytest.mark.parametrize("change", ["path", "uuid", "owner", "removed", "unmanaged"])
+    def test_post_dispatch_identity_loss_is_uncertain(self, backend, change):
+        snapshot = self.start(backend)
+        calls = self.request(backend, snapshot)
+        if change == "path":
+            replacement = Active(backend.device, backend.connection)
+            replacement.path = ROOT + "ActiveConnection/2"
+            backend.device.active = replacement
+        elif change == "uuid":
+            backend.connection.settings["connection"]["uuid"] = (
+                "22222222-2222-4222-8222-222222222222"
+            )
+        elif change == "owner":
+            backend.client.owner = ":1.99"
+        elif change == "removed":
+            backend.client.devices.clear()
+        else:
+            backend.device.managed = False
+        backend.device.emit("notify::active-connection")
+        assert len(calls) == 1 and "Disconnect outcome is uncertain" in calls[0][1]
+        assert "new profile" not in calls[0][1]
+        assert len(backend.device.disconnects) == 1 and not backend.client.requests
+
+
+class TestWireless:
+    def request(self, backend, enabled, snapshot=None):
+        if snapshot is None:
+            snapshot = observed(backend)
+        calls = []
+        backend.service.set_wireless(snapshot, enabled, lambda *a: calls.append(a))
+        return calls
+
+    @pytest.mark.parametrize("ack_first", [False, True])
+    def test_on_from_software_off_unavailable_requires_ack_and_cache(self, backend, ack_first):
+        nearby(backend)
+        backend.client.wireless = False
+        backend.device.state = DeviceState.UNAVAILABLE
+        snapshot = observed(backend)
+        assert not snapshot.devices[0].available
+        assert snapshot.devices[0].wireless_present
+        assert snapshot.wireless_enabled is False
+        assert snapshot.wireless_hardware_enabled is True
+        assert snapshot.wireless_control_available is True
+        calls = self.request(backend, True, snapshot)
+        path, interface, prop, value, timeout, cancel, callback, data = (
+            backend.client.radio_requests[0]
+        )
+        assert (path, interface, prop, timeout) == (
+            ROOT[:-1],
+            "org.freedesktop.NetworkManager",
+            "WirelessEnabled",
+            30000,
+        )
+        assert value.get_type_string() == "b" and value.unpack() is True
+        if ack_first:
+            callback(backend.client, True, data)
+            assert not calls and backend.client.wireless is False
+        backend.client.wireless = True
+        backend.client.emit("notify::wireless-enabled")
+        if not ack_first:
+            assert not calls
+            callback(backend.client, True, data)
+        assert len(calls) == 1 and calls[0][1] is None
+        assert calls[0][0].devices[0].state == "unavailable"
+        assert not backend.client.requests and not backend.client.joins and not backend.device.scans
+        cancel.cancel.assert_called_once()
+
+    @pytest.mark.parametrize("hardware", [False, True])
+    def test_off_waits_for_all_managed_wifi_inactive_including_added_device(
+        self, backend, hardware
+    ):
+        nearby(backend)
+        backend.client.hardware = hardware
+        backend.device.active = Active(backend.device, backend.connection)
+        backend.device.state = DeviceState.ACTIVATED
+        before = deepcopy(backend.connection.settings)
+        calls = self.request(backend, False)
+        *_, callback, data = backend.client.radio_requests[0]
+        callback(backend.client, True, data)
+        backend.client.wireless = False
+        backend.client.emit("notify::wireless-enabled")
+        assert not calls
+        second = Device(Connection(WIFI))
+        second.kind, second.path, second.interface = 2, ROOT + "Devices/2", "wlan1"
+        second.state = DeviceState.PREPARE
+        backend.client.devices.append(second)
+        backend.client.emit("device-added")
+        assert second.handlers
+        backend.device.active = None
+        backend.device.state = DeviceState.UNAVAILABLE
+        backend.device.emit("notify::state")
+        assert not calls
+        second.state = DeviceState.UNAVAILABLE
+        second.emit("notify::state")
+        assert len(calls) == 1 and calls[0][1] is None
+        assert calls[0][0].wireless_enabled is False
+        assert calls[0][0].wireless_hardware_enabled is hardware
+        assert not second.handlers and not backend.device.disconnects
+        assert backend.connection.settings == before and not backend.client.requests
+
+    def test_removed_busy_adapter_no_longer_blocks_other_present_wifi(self, backend):
+        nearby(backend)
+        second = Device(Connection(WIFI))
+        second.kind, second.path, second.interface = 2, ROOT + "Devices/2", "wlan1"
+        second.state = DeviceState.PREPARE
+        backend.client.devices.append(second)
+        calls = self.request(backend, False)
+        *_, callback, data = backend.client.radio_requests[0]
+        callback(backend.client, True, data)
+        backend.client.wireless = False
+        backend.client.emit("notify::wireless-enabled")
+        assert not calls
+        backend.client.devices.remove(second)
+        backend.client.emit("device-removed")
+        assert len(calls) == 1 and calls[0][1] is None and not second.handlers
+
+    def test_effective_on_is_readonly(self, backend):
+        nearby(backend)
+        calls = self.request(backend, True)
+        assert len(calls) == 1 and calls[0][1] is None
+        assert not backend.client.radio_requests
+
+    def test_retained_on_with_kernel_block_is_not_an_on_noop(self, backend):
+        nearby(backend)
+        backend.client.kernel_sw_enabled = False
+        assert backend.client.user_enabled is True and backend.client.wireless is False
+        calls = self.request(backend, True)
+        assert not calls and len(backend.client.radio_requests) == 1
+        *_, callback, data = backend.client.radio_requests[0]
+        callback(backend.client, True, data)
+        assert not calls
+        backend.client.apply_radio_request()
+        backend.client.emit("notify::wireless-enabled")
+        assert len(calls) == 1 and calls[0][1] is None
+        assert calls[0][0].wireless_enabled is True
+
+    def test_unchanged_software_on_does_not_hide_hardware_block(self, backend):
+        nearby(backend)
+        backend.client.hardware = False
+        calls = self.request(backend, True)
+        assert len(calls) == 1 and "hardware-blocked" in calls[0][1]
+        assert not backend.client.radio_requests
+
+    def test_already_off_still_writes_and_waits_for_managed_connections_cleared(self, backend):
+        nearby(backend)
+        backend.client.wireless = False
+        backend.device.active = Active(backend.device, backend.connection)
+        backend.device.state = DeviceState.ACTIVATED
+        calls = self.request(backend, False)
+        assert not calls and len(backend.client.radio_requests) == 1
+        *_, callback, data = backend.client.radio_requests[0]
+        backend.client.apply_radio_request()
+        callback(backend.client, True, data)
+        assert not calls
+        backend.device.active = None
+        backend.device.state = DeviceState.UNAVAILABLE
+        backend.device.emit("notify::state")
+        assert len(calls) == 1 and calls[0][1] is None
+        assert calls[0][0].devices[0].active_path is None
+        assert len(backend.client.radio_requests) == 1 and not backend.device.disconnects
+
+    @pytest.mark.parametrize("block", ["hardware", "kernel_sw"])
+    def test_off_records_hidden_on_preference_only_with_confirmed_write(self, backend, block):
+        backend.device.kind, backend.device.interface = 2, "wlan0"
+        backend.connection.settings = Connection(WIFI).settings
+        before = deepcopy(backend.connection.settings)
+        if block == "hardware":
+            backend.client.hardware = False
+        else:
+            backend.client.kernel_sw_enabled = False
+        backend.device.state = DeviceState.UNAVAILABLE
+        snapshot = observed(backend)
+        assert backend.client.user_enabled is True
+        assert snapshot.wireless_enabled is False
+        assert snapshot.wireless_hardware_enabled is (block != "hardware")
+        calls = self.request(backend, False, snapshot)
+        assert not calls and len(backend.client.radio_requests) == 1
+        path, interface, prop, value, _, _, callback, data = backend.client.radio_requests[0]
+        assert (path, interface, prop) == (
+            ROOT[:-1],
+            "org.freedesktop.NetworkManager",
+            "WirelessEnabled",
+        )
+        assert value.get_type_string() == "b" and value.unpack() is False
+        backend.client.emit("notify::wireless-enabled")
+        assert not calls and backend.client.user_enabled is True
+        backend.client.apply_radio_request()
+        backend.client.emit("notify::wireless-enabled")
+        assert not calls and backend.client.user_enabled is False
+        callback(backend.client, True, data)
+        assert len(calls) == 1 and calls[0][1] is None
+        assert calls[0][0].wireless_enabled is False
+        backend.client.hardware = True
+        backend.client.kernel_sw_enabled = True
+        backend.client.emit("notify::wireless-hardware-enabled")
+        after = backend.service._observe()
+        assert after.wireless_enabled is False and after.wireless_hardware_enabled is True
+        assert backend.client.connections == [backend.connection]
+        assert backend.device.connections == [backend.connection]
+        assert backend.connection.settings == before
+        assert len(backend.client.radio_requests) == 1
+        assert not backend.client.requests and not backend.client.joins
+        assert not backend.device.disconnects and not backend.device.scans
+
+    def test_asleep_manager_refuses_off_without_dispatch(self, backend):
+        nearby(backend)
+        backend.client.hardware = False
+        backend.client.state = State.ASLEEP
+        snapshot = observed(backend)
+        assert snapshot.wireless_control_available is False
+        calls = self.request(backend, False, snapshot)
+        assert len(calls) == 1 and "not ready" in calls[0][1]
+        assert "uncertain" not in calls[0][1] and not backend.client.radio_requests
+        assert backend.client.user_enabled is True
+
+    @pytest.mark.parametrize("enabled", [False, True])
+    @pytest.mark.parametrize("change", ["asleep", "networking_disabled", "unknown", "invalid"])
+    def test_not_ready_preflight_refuses_write_and_effective_on_noop(
+        self, backend, enabled, change
+    ):
+        nearby(backend)
+        snapshot = observed(backend)
+        assert snapshot.wireless_control_available is True
+        if change == "networking_disabled":
+            backend.client.networking_enabled = False
+        else:
+            backend.client.state = {
+                "asleep": State.ASLEEP,
+                "unknown": State.UNKNOWN,
+                "invalid": 999,
+            }[change]
+        assert backend.service._observe().wireless_control_available is False
+        calls = self.request(backend, enabled, snapshot)
+        assert len(calls) == 1 and "not ready" in calls[0][1]
+        assert "uncertain" not in calls[0][1]
+        assert not backend.client.radio_requests and not backend.client.requests
+        assert not backend.client.joins and not backend.device.disconnects
+        assert backend.client.state != State.DISCONNECTED or not backend.client.networking_enabled
+
+    @pytest.mark.parametrize("enabled", [False, True])
+    @pytest.mark.parametrize("change", ["asleep", "networking_disabled", "unknown"])
+    @pytest.mark.parametrize("phase", ["signal_before_ack", "signal_after_ack", "reply_only"])
+    def test_manager_not_ready_after_dispatch_is_uncertain_even_with_ack_and_effective_match(
+        self, backend, enabled, change, phase
+    ):
+        nearby(backend)
+        backend.client.wireless = not enabled
+        calls = self.request(backend, enabled)
+        assert not calls and len(backend.client.radio_requests) == 1
+        *_, callback, data = backend.client.radio_requests[0]
+        if phase == "signal_after_ack":
+            callback(backend.client, True, data)
+            assert not calls
+        if change == "networking_disabled":
+            backend.client.networking_enabled = False
+            signal = "notify::networking-enabled"
+        else:
+            backend.client.state = State.ASLEEP if change == "asleep" else State.UNKNOWN
+            signal = "notify::state"
+        backend.client.wireless = enabled
+        if phase != "reply_only":
+            backend.client.emit(signal)
+        if phase != "signal_after_ack":
+            callback(backend.client, True, data)
+        assert len(calls) == 1 and "not ready" in calls[0][1]
+        assert "Global Wi-Fi software setting outcome is uncertain" in calls[0][1]
+        assert calls[0][0] is None and len(backend.client.radio_requests) == 1
+        assert not backend.client.handlers and not backend.device.handlers
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "blocked",
+            "unknown_software",
+            "unknown_hardware",
+            "no_wifi",
+            "placeholder",
+            "removed",
+            "owner",
+            "generation",
+            "no_async_api",
+        ],
+    )
+    def test_preflight_refusal_without_write(self, backend, monkeypatch, change):
+        nearby(backend)
+        backend.client.wireless = False
+        snapshot = observed(backend)
+        if change == "blocked":
+            backend.client.hardware = False
+        elif change == "unknown_software":
+            backend.client.wireless = None
+        elif change == "unknown_hardware":
+            backend.client.hardware = None
+        elif change == "no_wifi":
+            backend.device.kind = 1
+        elif change == "placeholder":
+            backend.device.real = False
+        elif change == "removed":
+            backend.client.devices.clear()
+        elif change == "owner":
+            backend.client.owner = ":1.99"
+        elif change == "generation":
+            snapshot = replace(snapshot)
+        else:
+            monkeypatch.setattr(backend.client, "dbus_set_property", None)
+        calls = self.request(backend, True, snapshot)
+        assert len(calls) == 1 and calls[0][1]
+        assert "uncertain" not in calls[0][1] and not backend.client.radio_requests
+
+    @pytest.mark.parametrize("enabled", [0, 1, None, "false", [], object()])
+    def test_non_boolean_input_is_not_coerced(self, backend, enabled):
+        nearby(backend)
+        calls = self.request(backend, enabled)
+        assert len(calls) == 1 and "boolean" in calls[0][1]
+        assert not backend.client.radio_requests
+
+    @pytest.mark.parametrize("change", ["owner", "hardware", "removed"])
+    def test_post_dispatch_context_loss_is_uncertain(self, backend, change):
+        nearby(backend)
+        backend.client.wireless = False
+        calls = self.request(backend, True)
+        if change == "owner":
+            backend.client.owner = ":1.99"
+        elif change == "hardware":
+            backend.client.hardware = False
+        else:
+            backend.client.devices.clear()
+        backend.client.emit("notify::wireless-hardware-enabled")
+        assert len(calls) == 1
+        assert "Global Wi-Fi software setting outcome is uncertain" in calls[0][1]
+        assert "profile" not in calls[0][1] and len(backend.client.radio_requests) == 1
+
+
+class TestControlLifetime:
+    def test_explicit_mutator_allowlist_and_no_secret_requests(self):
+        tree = ast.parse(Path(network.__file__).read_text())
+        mutators = {
+            node.func.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr.startswith(
+                (
+                    "activate_connection",
+                    "add_and_activate",
+                    "request_scan",
+                    "disconnect",
+                    "dbus_set",
+                    "wireless_set",
+                    "networking_set",
+                    "set_",
+                    "update",
+                    "delete",
+                    "save",
+                    "get_secrets",
+                )
+            )
+            and not node.func.attr.endswith("_finish")
+        }
+        assert mutators == {
+            "activate_connection_async",
+            "add_and_activate_connection2",
+            "request_scan_async",
+            "disconnect_async",
+            "dbus_set_property",
+        }
+
+    @pytest.mark.parametrize("action", ["disconnect", "wireless"])
+    @pytest.mark.parametrize(
+        "terminal", ["timeout", "cancel", "close", "denied", "false", "ack_only", "cache_only"]
+    )
+    def test_no_retry_late_reply_drained_and_action_specific_uncertainty(
+        self, backend, monkeypatch, action, terminal
+    ):
+        if action == "disconnect":
+            snapshot = TestDisconnect().start(backend)
+            calls = TestDisconnect().request(backend, snapshot)
+            request = backend.device.disconnects[0]
+            source = backend.device
+        else:
+            nearby(backend)
+            backend.client.wireless = False
+            calls = TestWireless().request(backend, True)
+            request = backend.client.radio_requests[0]
+            source = backend.client
+        callback, data = request[-2:]
+        if terminal == "denied":
+            domain = GLib.quark_from_string("attune-test-manager-permission")
+            monkeypatch.setattr(backend.nm, "manager_error_quark", lambda: domain)
+            error = GLib.Error.new_literal(domain, "PRIVATE-CREDENTIAL", 1)
+            callback(source, error, data)
+            assert "authorization" in calls[0][1]
+        elif terminal == "false":
+            callback(source, False, data)
+        elif terminal in ("cancel", "close"):
+            getattr(backend.service, terminal)()
+        else:
+            if terminal == "ack_only":
+                callback(source, True, data)
+                assert not calls
+            elif terminal == "cache_only":
+                backend.device.active = None
+                backend.device.state = DeviceState.DISCONNECTED
+                backend.device.autoconnect = False
+                backend.client.wireless = True
+                backend.device.emit("notify::state")
+                backend.client.emit("notify::wireless-enabled")
+                assert not calls
+            timer, (_, expired) = next(iter(backend.sources.items()))
+            del backend.sources[timer]
+            expired()
+        callback(source, True, data)
+        assert len(calls) == 1 and "uncertain" in calls[0][1]
+        assert "PRIVATE" not in calls[0][1] and "new profile" not in calls[0][1]
+        assert not backend.client.handlers and not backend.device.handlers
+        assert not backend.client.requests and not backend.client.joins
+        assert not backend.device.scans and not backend.sources
+        assert len(backend.device.disconnects) + len(backend.client.radio_requests) == 1
+        if action == "disconnect":
+            assert backend.device.disconnect_finishes >= 1
+        else:
+            assert backend.client.radio_finishes >= 1
+
+    def test_optional_real_gi_argument_shapes_without_client_construction(self):
+        nm = network.NM
+        if nm is None:
+            pytest.skip("Optional libnm GI namespace is unavailable")
+        for function, names in (
+            (nm.Device.disconnect_async, ["cancellable", "callback", "user_data"]),
+            (nm.Device.disconnect_finish, ["result"]),
+            (
+                nm.Client.dbus_set_property,
+                [
+                    "object_path",
+                    "interface_name",
+                    "property_name",
+                    "value",
+                    "timeout_msec",
+                    "cancellable",
+                    "callback",
+                    "user_data",
+                ],
+            ),
+            (nm.Client.dbus_set_property_finish, ["result"]),
+        ):
+            assert [arg.get_name() for arg in function.get_arguments()] == names
+        assert "-> bool" in nm.Device.disconnect_finish.__doc__
+        assert "-> bool" in nm.Client.dbus_set_property_finish.__doc__
 
 
 def nearby(backend):

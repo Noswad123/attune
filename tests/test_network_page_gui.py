@@ -76,6 +76,39 @@ JOINED = replace(
     ),
     observed_at="connected and saved observation",
 )
+RADIO_DEVICE = replace(
+    NEARBY_DEVICE,
+    active_path="/org/freedesktop/NetworkManager/ActiveConnection/1",
+    autoconnect=True,
+    wireless_present=True,
+)
+RADIO = replace(
+    NEARBY,
+    devices=(RADIO_DEVICE,),
+    wireless_enabled=True,
+    wireless_hardware_enabled=True,
+    wireless_control_available=True,
+)
+DISCONNECTED = replace(
+    RADIO,
+    devices=(
+        replace(
+            RADIO_DEVICE,
+            state="disconnected",
+            active_path=None,
+            active_uuid=None,
+            active_ap_path=None,
+            autoconnect=False,
+        ),
+    ),
+    observed_at="verified inactive observation",
+)
+RADIO_OFF = replace(
+    DISCONNECTED,
+    wireless_enabled=False,
+    devices=(replace(DISCONNECTED.devices[0], available=False, state="unavailable"),),
+)
+RADIO_BLOCKED = replace(RADIO_OFF, wireless_hardware_enabled=False)
 
 
 class FakeService:
@@ -85,6 +118,8 @@ class FakeService:
         self.activate = Mock(side_effect=lambda _s, _d, _p, cb: self._request(cb))
         self.scan = Mock(side_effect=lambda _s, _d, cb: self._request(cb))
         self.join = Mock(side_effect=lambda _s, _d, _a, cb, **_kw: self._request(cb))
+        self.disconnect = Mock(side_effect=lambda _s, _d, cb: self._request(cb))
+        self.set_wireless = Mock(side_effect=lambda _s, _enabled, cb: self._request(cb))
         self.cancel = Mock(side_effect=self._cancel)
         self.close = Mock(side_effect=self._close)
         self.immediate = False
@@ -147,6 +182,8 @@ class TestNetworkPage:
         services[0].activate.assert_not_called()
         services[0].scan.assert_not_called()
         services[0].join.assert_not_called()
+        services[0].disconnect.assert_not_called()
+        services[0].set_wireless.assert_not_called()
         services[0].cancel.assert_not_called()
         services[0].close.assert_not_called()
         assert "Not observed" in page._status.get_label()
@@ -186,7 +223,15 @@ class TestNetworkPage:
         assert "No credentials are collected or stored by Attune" in warnings[0]
         assert "not guarantee saved on disk" in page._devices.get_description()
         assert "Cached observations, not a live scan" in page._nearby.get_description()
-        assert set(buttons) == {"Refresh", "Connect", "Scan", "Stop waiting"}
+        assert set(buttons) == {
+            "Refresh",
+            "Connect",
+            "Disconnect",
+            "Scan",
+            "Stop waiting",
+            "Wi-Fi (all adapters)",
+            "Request Wi-Fi off",
+        }
 
     def test_literal_device_and_disambiguated_profiles(self, built):
         page, _, services, _ = built
@@ -570,6 +615,44 @@ class TestNetworkPage:
         gc.collect()
         assert reference() is None
         service.finish(CONNECTED)
+
+    @pytest.mark.parametrize("with_device", [False, True])
+    def test_new_widget_callbacks_do_not_retain_or_dispatch_after_page_collection(
+        self, monkeypatch, with_device
+    ):
+        Adw.init()
+        service = FakeService()
+        monkeypatch.setattr(network, "NetworkService", Mock(return_value=service))
+        page = NetworkPage()
+        page.build(Adw.HeaderBar())
+        if with_device:
+            page.ensure_loaded()
+            service.finish(
+                replace(
+                    RADIO,
+                    devices=(
+                        replace(
+                            RADIO_DEVICE,
+                            kind="802-3-ethernet",
+                            profiles=(),
+                            access_points=(),
+                            wireless_present=False,
+                        ),
+                    ),
+                )
+            )
+        buttons = (page._wireless_toggle, page._wireless_off_button, *page._disconnect_buttons)
+        page.ensure_loaded()
+        reference = weakref.ref(page)
+        page.close()
+        del page
+        gc.collect()
+        assert reference() is None
+        for button in buttons:
+            button.emit("clicked")
+        service.finish(CONNECTED)
+        service.set_wireless.assert_not_called()
+        service.disconnect.assert_not_called()
 
     def test_close_before_build(self, monkeypatch):
         service = FakeService()
@@ -1163,11 +1246,12 @@ class TestNearbyNetworks:
             services[-1].finish(NEARBY)
             assert not page._autoconnect_checks[0].get_active()
 
-    @pytest.mark.parametrize("action", ["scan", "join"])
+    @pytest.mark.parametrize("action", ["scan", "join", "disconnect", "wireless", "wireless-off"])
     @pytest.mark.parametrize("signal", ["unrealize", "destroy", "window-removed"])
     def test_lifecycle_retires_nearby_operations_safely(self, built, action, signal):
         page, view, services, _ = built
-        load(built, NEARBY)
+        snapshot = RADIO_OFF if action == "wireless-off" else RADIO
+        load(built, snapshot)
         app = Gtk.Application(application_id=f"org.attune.NearbyNetworkPageTest.t{uuid4().hex}")
         windows: list[Gtk.ApplicationWindow] = []
         try:
@@ -1190,7 +1274,14 @@ class TestNearbyNetworks:
                 def hook():
                     hooks[signal](fake)
 
-            (page._scan_buttons if action == "scan" else page._join_buttons)[0].emit("clicked")
+            button = {
+                "scan": page._scan_buttons[0],
+                "join": page._join_buttons[0],
+                "disconnect": page._disconnect_buttons[0],
+                "wireless": page._wireless_toggle,
+                "wireless-off": page._wireless_off_button,
+            }[action]
+            button.emit("clicked")
             callback = services[0].callbacks[0]
             hook()
             assert page._closed
@@ -1198,7 +1289,8 @@ class TestNearbyNetworks:
             assert not page._loading
             assert not page._stop_button.get_sensitive()
             callback(JOINED, None)
-            assert page._snapshot is NEARBY
+            assert page._snapshot is snapshot
+            assert not page._wireless_off_button.get_sensitive()
             services[0].close.assert_called_once_with()
         finally:
             for owned_window in windows:
@@ -1207,3 +1299,441 @@ class TestNearbyNetworks:
                     app.remove_window(owned_window)
                 owned_window.destroy()
             app.quit()
+
+
+class TestDisconnectAndWireless:
+    @pytest.mark.parametrize("kind", ["802-3-ethernet", "802-11-wireless"])
+    def test_disconnect_is_explicit_device_action_without_profile_edit_or_dialog(
+        self, built, monkeypatch, kind
+    ):
+        page, _, services, _ = built
+        service = services[0]
+        device = replace(RADIO_DEVICE, kind=kind)
+        snapshot = replace(RADIO, devices=(device,))
+        load(built, snapshot)
+        dialog = Mock(side_effect=AssertionError("No extra confirmation or credential form"))
+        for cls, name in (
+            (Adw, "AlertDialog"),
+            (Adw, "MessageDialog"),
+            (Gtk, "Dialog"),
+            (Gtk, "PasswordEntry"),
+        ):
+            monkeypatch.setattr(cls, name, dialog)
+        page._rows[0].emit("activated")
+        service.disconnect.assert_not_called()
+        assert len(page._disconnect_buttons) == 1
+        assert len(page._buttons) == 2
+        page._disconnect_buttons[0].emit("clicked")
+        assert service.disconnect.call_args.args[:2] == (snapshot, device)
+        assert service.disconnect.call_args.args[0] is snapshot
+        assert service.disconnect.call_args.args[1] is device
+        assert "Disconnect in flight" in page._status.get_label()
+        assert device.state in page._rows[0].get_subtitle()
+        assert device.active_uuid in page._rows[0].get_subtitle()
+        assert page._snapshot is snapshot
+        service.finish(
+            replace(DISCONNECTED, devices=(replace(DISCONNECTED.devices[0], kind=kind),))
+        )
+        assert "Disconnect verified" in page._status.get_label()
+        assert "Saved profiles retained" in page._status.get_label()
+        assert not page._disconnect_buttons[0].get_sensitive()
+        assert page._snapshot.devices[0].profiles == device.profiles
+        assert "Runtime automatic activation: False" in page._rows[0].get_subtitle()
+        service.activate.assert_not_called()
+        service.join.assert_not_called()
+        service.set_wireless.assert_not_called()
+        dialog.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "changes", [{"active_path": None}, {"available": False}, {"kind": "unsupported"}]
+    )
+    def test_disconnect_requires_supported_available_device_with_active_identity(
+        self, built, changes
+    ):
+        page, _, services, _ = built
+        device = replace(RADIO_DEVICE, **changes)
+        snapshot = replace(RADIO, devices=(device,))
+        load(built, snapshot)
+        assert all(not b.get_sensitive() for b in page._disconnect_buttons)
+        for button in page._disconnect_buttons:
+            button.emit("clicked")
+        page._disconnect(snapshot, device, page._generation)
+        services[0].disconnect.assert_not_called()
+
+    def test_global_toggle_only_clicked_not_programmatic_changes_or_observation(self, built):
+        page, _, services, _ = built
+        service = services[0]
+        other = replace(RADIO_DEVICE, path=DEVICE.path + "2", interface="wlan1")
+        snapshot = replace(RADIO, devices=(RADIO_DEVICE, other))
+        load(built, snapshot)
+        assert page._wireless_toggle.get_label() == "Wi-Fi (all adapters)"
+        page._wireless_toggle.set_active(False)
+        page._wireless_toggle.set_active(True)
+        page._render()
+        page.build(Adw.HeaderBar())
+        page.refresh()
+        service.finish(snapshot)
+        service.set_wireless.assert_not_called()
+        service.disconnect.assert_not_called()
+        assert page._wireless_toggle.get_active()
+        # The target derives from the observation, not a programmatically changed widget.
+        page._wireless_toggle.set_active(False)
+        page._wireless_toggle.emit("clicked")
+        assert service.set_wireless.call_args.args[:2] == (snapshot, False)
+        assert service.set_wireless.call_args.args[0] is snapshot
+        assert page._wireless_toggle.get_active()
+        assert page._snapshot is snapshot
+        assert "in flight for all adapters" in page._status.get_label()
+        assert "Stale cached" in page._wireless_status.get_label()
+        assert all(d.active_path is not None for d in page._snapshot.devices)
+        # No callback means no terminal proof, even if a backend request was acknowledged.
+        assert page._loading
+        assert "verified." not in page._status.get_label()
+        service.finish(RADIO_OFF)
+        assert (
+            "Wi-Fi request completed; manager-reported state observed" in page._status.get_label()
+        )
+        assert "All connections disconnected" not in page._status.get_label()
+        assert not page._wireless_toggle.get_active()
+
+    @pytest.mark.parametrize(
+        "snapshot, sensitive, off_sensitive, target, status",
+        [
+            (RADIO, True, False, False, "On"),
+            (RADIO_OFF, True, True, True, "Off"),
+            (RADIO_BLOCKED, False, True, None, "hardware-blocked"),
+            (replace(RADIO_OFF, devices=()), False, False, None, "No real Wi-Fi adapter"),
+            (replace(RADIO_OFF, wireless_enabled=None), False, False, None, "unknown"),
+            (replace(RADIO_OFF, wireless_hardware_enabled=None), False, False, None, "unknown"),
+            (replace(RADIO_OFF, wireless_control_available=None), False, False, None, "unknown"),
+            (replace(RADIO_OFF, wireless_control_available=False), False, False, None, "not ready"),
+            (SNAPSHOT, False, False, None, "unknown"),
+        ],
+    )
+    def test_radio_presence_unknown_and_hardware_guards(
+        self, built, snapshot, sensitive, off_sensitive, target, status
+    ):
+        page, _, services, _ = built
+        load(built, snapshot)
+        assert page._wireless_toggle.get_sensitive() is sensitive
+        assert page._wireless_off_button.get_sensitive() is off_sensitive
+        assert status in page._wireless_status.get_label()
+        assert "Manager-reported Wi-Fi state" in page._wireless_status.get_label()
+        assert "not authorization" in page._wireless_status.get_label()
+        assert "do not prove preference persistence" in page._wireless_status.get_label()
+        if not off_sensitive:
+            page._wireless_off_button.emit("clicked")
+            services[0].set_wireless.assert_not_called()
+        page._wireless_toggle.emit("clicked")
+        if sensitive:
+            assert services[0].set_wireless.call_args.args[:2] == (snapshot, target)
+        else:
+            services[0].set_wireless.assert_not_called()
+
+    @pytest.mark.parametrize("snapshot", [RADIO_OFF, RADIO_BLOCKED])
+    def test_explicit_off_while_reported_off_waits_for_terminal_callback(self, built, snapshot):
+        page, _, services, _ = built
+        load(built, snapshot)
+        page._wireless_toggle.set_active(True)
+        page._wireless_toggle.set_active(False)
+        page._render()
+        page.build(Adw.HeaderBar())
+        services[0].set_wireless.assert_not_called()
+        assert page._wireless_off_button.get_label() == "Request Wi-Fi off"
+        assert page._wireless_off_button.get_sensitive()
+        if snapshot is RADIO_BLOCKED:
+            assert not page._wireless_toggle.get_sensitive()
+            page._wireless_toggle.emit("clicked")
+            services[0].set_wireless.assert_not_called()
+        page._wireless_off_button.emit("clicked")
+        assert services[0].set_wireless.call_args.args[:2] == (snapshot, False)
+        assert services[0].set_wireless.call_args.args[0] is snapshot
+        assert page._loading
+        assert page._snapshot is snapshot
+        assert "request in flight" in page._status.get_label()
+        assert "completed" not in page._status.get_label()
+        assert not page._wireless_toggle.get_active()
+        assert not page._wireless_off_button.get_sensitive()
+        assert not page._wireless_toggle.get_sensitive()
+        assert page._stop_button.get_sensitive()
+        assert not page._refresh_button.get_sensitive()
+        assert all(
+            not control.get_sensitive()
+            for control in (
+                *page._buttons,
+                *page._disconnect_buttons,
+                *page._scan_buttons,
+                *page._join_buttons,
+                *page._autoconnect_checks,
+            )
+        )
+        # FakeService only invokes the UI callback at the backend's terminal boundary.
+        services[0].finish(snapshot)
+        assert "request completed; manager-reported state observed" in page._status.get_label()
+        assert "disconnected" not in page._status.get_label().lower()
+        assert page._snapshot is snapshot
+        assert services[0].set_wireless.call_count == 1
+        page._wireless_off_button.emit("clicked")
+        assert services[0].set_wireless.call_count == 2
+        assert services[0].set_wireless.call_args.args[:2] == (snapshot, False)
+        services[0].finish(snapshot)
+
+    def test_off_to_on_with_unavailable_adapters_waits_for_setting_not_connection(self, built):
+        page, _, services, _ = built
+        load(built, RADIO_OFF)
+        assert not RADIO_OFF.devices[0].available
+        assert page._wireless_toggle.get_sensitive()
+        page._wireless_toggle.emit("clicked")
+        assert services[0].set_wireless.call_args.args[:2] == (RADIO_OFF, True)
+        assert not page._wireless_toggle.get_active()
+        assert page._loading
+        software_on_without_connection = replace(RADIO_OFF, wireless_enabled=True)
+        services[0].finish(software_on_without_connection)
+        assert page._wireless_toggle.get_active()
+        assert "request completed; manager-reported state observed" in page._status.get_label()
+        assert "Connected" not in page._status.get_label()
+        assert "unavailable" in page._rows[0].get_subtitle()
+        services[0].activate.assert_not_called()
+        services[0].disconnect.assert_not_called()
+
+    @pytest.mark.parametrize("snapshot", [RADIO_OFF, RADIO_BLOCKED])
+    def test_denied_off_request_stales_observation_without_compensating_write(
+        self, built, snapshot
+    ):
+        page, _, services, _ = built
+        load(built, snapshot)
+        page._wireless_off_button.emit("clicked")
+        services[0].finish(None, "Wi-Fi request authorization denied; outcome uncertain. Refresh.")
+        assert page._snapshot is snapshot
+        assert page._stale
+        assert not page._loading
+        assert "authorization denied" in page._status.get_label()
+        assert "Stale observation retained" in page._status.get_label()
+        assert not page._wireless_toggle.get_active()
+        assert not page._wireless_toggle.get_sensitive()
+        assert not page._wireless_off_button.get_sensitive()
+        page._wireless_off_button.emit("clicked")
+        page._wireless_toggle.set_active(True)
+        page._wireless_toggle.set_active(False)
+        page._wireless_toggle.emit("clicked")
+        assert services[0].set_wireless.call_count == 1
+        page.refresh()
+        services[0].finish(snapshot)
+        assert page._wireless_off_button.get_sensitive()
+        assert not page._wireless_toggle.get_active()
+        assert services[0].set_wireless.call_count == 1
+
+    @pytest.mark.parametrize("retire", ["stop", "rebuild", "close", "refresh"])
+    def test_off_request_retirement_and_late_callbacks_do_not_release_new_operation(
+        self, built, retire
+    ):
+        page, _, services, _ = built
+        load(built, RADIO_BLOCKED)
+        old_off = page._wireless_off_button
+        old_off.emit("clicked")
+        callback = services[0].callbacks[0]
+        if retire == "stop":
+            page._stop_button.emit("clicked")
+        elif retire == "rebuild":
+            page.build(Adw.HeaderBar())
+        elif retire == "close":
+            page.close()
+        else:
+            services[0].finish(RADIO_BLOCKED)
+        if retire != "close":
+            page.refresh()
+        operation, text = page._operation, page._status.get_label()
+        assert not old_off.get_sensitive()
+        old_off.emit("clicked")
+        page._wireless_off_button.emit("clicked")
+        callback(RADIO_OFF, None)
+        callback(None, "retired error")
+        assert page._operation is operation
+        assert page._status.get_label() == text
+        assert services[0].set_wireless.call_count == 1
+        if retire != "close":
+            assert page._loading
+            services[-1].finish(RADIO_BLOCKED)
+            old_off.emit("clicked")
+            assert page._wireless_off_button.get_sensitive()
+            for service in services:
+                assert service.set_wireless.call_count == (service is services[0])
+
+    @pytest.mark.parametrize("change", ["snapshot", "owner", "generation"])
+    def test_off_button_rejects_retired_observation_binding(self, built, change):
+        page, _, services, _ = built
+        load(built, RADIO_BLOCKED)
+        if change == "generation":
+            page._generation += 1
+        else:
+            page._snapshot = replace(
+                RADIO_BLOCKED, owner=":1.99" if change == "owner" else RADIO_BLOCKED.owner
+            )
+        page._wireless_off_button.emit("clicked")
+        services[0].set_wireless.assert_not_called()
+
+    def test_fresh_rerender_refresh_and_rebuild_retire_old_controls_without_writes(self, built):
+        page, _, services, _ = built
+        load(built, RADIO)
+        for rebuild in (False, True):
+            old_disconnect, old_toggle = page._disconnect_buttons[0], page._wireless_toggle
+            if rebuild:
+                page.build(Adw.HeaderBar())
+            else:
+                page.refresh()
+                services[0].finish(replace(RADIO))
+            assert not old_disconnect.get_sensitive()
+            assert not old_toggle.get_sensitive()
+            old_disconnect.emit("clicked")
+            old_toggle.emit("clicked")
+            assert page._wireless_toggle.get_sensitive()
+            assert page._disconnect_buttons[0].get_sensitive()
+        services[0].disconnect.assert_not_called()
+        services[0].set_wireless.assert_not_called()
+
+    @pytest.mark.parametrize("action", ["disconnect", "wireless"])
+    @pytest.mark.parametrize("immediate", [False, True])
+    def test_single_operation_busy_before_dispatch_and_terminal_callback(
+        self, built, action, immediate
+    ):
+        page, _, services, _ = built
+        service = services[0]
+        load(built, RADIO)
+        service.immediate = immediate
+        service.result = DISCONNECTED if action == "disconnect" else RADIO_OFF
+
+        def busy():
+            assert page._loading
+            assert page._stop_button.get_sensitive()
+            assert not page._refresh_button.get_sensitive()
+            assert not page._wireless_toggle.get_sensitive()
+            assert not page._wireless_off_button.get_sensitive()
+            assert all(
+                not b.get_sensitive()
+                for b in (
+                    *page._buttons,
+                    *page._disconnect_buttons,
+                    *page._scan_buttons,
+                    *page._join_buttons,
+                    *page._autoconnect_checks,
+                )
+            )
+
+        service.on_request = busy
+        button = page._disconnect_buttons[0] if action == "disconnect" else page._wireless_toggle
+        button.emit("clicked")
+        if not immediate:
+            for control in (
+                *page._buttons,
+                *page._disconnect_buttons,
+                *page._scan_buttons,
+                *page._join_buttons,
+                page._wireless_toggle,
+                page._wireless_off_button,
+            ):
+                control.emit("clicked")
+            page.refresh()
+            assert page._snapshot is RADIO
+            service.finish(service.result)
+        assert service.disconnect.call_count == (action == "disconnect")
+        assert service.set_wireless.call_count == (action == "wireless")
+        assert service.refresh.call_count == 1
+        service.scan.assert_not_called()
+        service.join.assert_not_called()
+        service.activate.assert_not_called()
+        assert page._snapshot is service.result
+        assert not page._loading
+        assert page._refresh_button.get_sensitive()
+
+    @pytest.mark.parametrize("action", ["disconnect", "wireless"])
+    @pytest.mark.parametrize("failure", ["error", "exception", "wrong-owner", "old-snapshot"])
+    def test_failure_stales_controls_restores_observed_toggle_and_refresh_recovers(
+        self, built, action, failure
+    ):
+        page, _, services, _ = built
+        service = services[0]
+        load(built, RADIO)
+        method = service.disconnect if action == "disconnect" else service.set_wireless
+        if failure == "exception":
+            method.side_effect = RuntimeError("Uncertain <outcome> & Refresh")
+        button = page._disconnect_buttons[0] if action == "disconnect" else page._wireless_toggle
+        button.emit("clicked")
+        if failure == "wrong-owner":
+            service.finish(replace(RADIO_OFF, owner=":1.99"))
+        elif failure == "old-snapshot":
+            page._snapshot = replace(RADIO)
+            service.finish(RADIO_OFF)
+        elif failure == "error":
+            service.finish(None, "Uncertain <outcome> & Refresh")
+        assert page._stale
+        assert not page._loading
+        assert "failed" in page._status.get_label()
+        assert page._wireless_toggle.get_active()
+        assert not page._wireless_toggle.get_sensitive()
+        assert all(not b.get_sensitive() for b in page._disconnect_buttons)
+        calls = method.call_count
+        button.emit("clicked")
+        page._wireless_toggle.emit("clicked")
+        page._disconnect_buttons[0].emit("clicked")
+        assert method.call_count == calls
+        page.refresh()
+        service.finish(RADIO)
+        assert page._wireless_toggle.get_active()
+        assert page._wireless_toggle.get_sensitive()
+        assert page._disconnect_buttons[0].get_sensitive()
+        assert method.call_count == calls
+
+    @pytest.mark.parametrize("action", ["disconnect", "wireless"])
+    @pytest.mark.parametrize("retire", ["stop", "rebuild", "close", "refresh"])
+    def test_retired_widgets_and_late_callbacks_cannot_mutate_or_release_new_owner(
+        self, built, action, retire
+    ):
+        page, _, services, _ = built
+        service = services[0]
+        load(built, RADIO)
+        old_disconnect, old_toggle = page._disconnect_buttons[0], page._wireless_toggle
+        (old_disconnect if action == "disconnect" else old_toggle).emit("clicked")
+        callback = service.callbacks[0]
+        if retire == "stop":
+            page._stop_button.emit("clicked")
+            service.cancel.assert_called_once_with()
+            assert "No radio setting was undone" in page._status.get_label()
+        elif retire == "rebuild":
+            page.build(Adw.HeaderBar())
+            service.close.assert_called_once_with()
+        elif retire == "close":
+            page.close()
+        else:
+            service.finish(DISCONNECTED if action == "disconnect" else RADIO_OFF)
+        if retire != "close":
+            page.refresh()
+        operation, text = page._operation, page._status.get_label()
+        old_disconnect.emit("clicked")
+        old_toggle.set_active(False)
+        old_toggle.emit("clicked")
+        callback(RADIO_OFF, None)
+        callback(None, "retired error")
+        assert page._operation is operation
+        assert page._status.get_label() == text
+        assert service.disconnect.call_count == (action == "disconnect")
+        assert service.set_wireless.call_count == (action == "wireless")
+        if retire != "close":
+            assert page._loading
+            services[-1].finish(RADIO)
+            assert page._snapshot is RADIO
+            assert not page._loading
+
+    @pytest.mark.parametrize("change", ["owner", "snapshot", "generation"])
+    def test_new_actions_reject_retired_observation_bindings(self, built, change):
+        page, _, services, _ = built
+        load(built, RADIO)
+        if change == "owner":
+            page._snapshot = replace(RADIO, owner=":1.99")
+        elif change == "snapshot":
+            page._snapshot = replace(RADIO)
+        else:
+            page._generation += 1
+        page._disconnect_buttons[0].emit("clicked")
+        page._wireless_toggle.emit("clicked")
+        services[0].disconnect.assert_not_called()
+        services[0].set_wireless.assert_not_called()

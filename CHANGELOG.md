@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Network Disconnect and global Wi-Fi controls
+
+- Add explicit per-device **Disconnect** for supported Ethernet/Wi-Fi activity,
+  retaining saved profiles and verifying inactive state instead of only request
+  acknowledgment. Add **Wi-Fi (all adapters)** and an explicit **Request Wi-Fi off**
+  path when reported Off may hide a retained On preference behind a radio block.
+  Preserve hardware blocks, normal authorization and manager readiness; do not
+  wake networking/services or edit profiles. Verify confirmed async writes and
+  current reported state, with no persistence/Internet/physical-RF claim. Keep
+  opening, refreshing and programmatic UI updates read-only. Stop waiting remains
+  local tracking cancellation, not automatic reconnect/rollback. Live behavior
+  remains unverified.
+
 ### Nearby Wi-Fi and new connections
 
 - Add explicit per-adapter **Scan**, cached nearby-network signal/security/state,

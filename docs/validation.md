@@ -5,6 +5,64 @@ M0 checks in [ROADMAP.md](../ROADMAP.md) remain pending explicit manual acceptan
 
 ## Current status
 
+### Network disconnect and Wi-Fi controls: scoped checks passed
+
+The selected increment adds explicit device Disconnect and global Wi-Fi requests,
+without deleting/editing saved profiles. The page distinguishes effective reported
+state, hardware blocks and manager readiness. Explicit Off remains possible while
+hardware-blocked; the app does not wake networking or bypass a hardware block.
+
+Final validation used a disposable snapshot of `654b993` plus these local changes:
+
+- Locked/hash-verified **Ruff 0.15.13** check passed; format left **231 files unchanged**.
+- Cached npm **Pyright 1.1.414**: **0 errors, 218 GI warnings**; not warning-free
+  or lock-exact Pyright 1.1.409 validation.
+- `pytest tests/test_network.py tests/test_audio.py tests/test_focused_ui.py
+  tests/test_focused_window.py -q -ra --tb=short`: **690 passed in 2.68 seconds**.
+- Four opt-in Broadway files (`test_network_page_gui.py`, `test_audio_page_gui.py`,
+  `test_bluetooth_page_gui.py`, `test_gui_smoke.py`): **278 passed, 2 skipped,
+  723 warnings in 10.67 seconds**. Existing restoration skips and Python/GI/GTK
+  deprecations remain; this is not all GUI suites or warning-free validation.
+- The historical full suite was **not rerun for this increment**. These are scoped
+  results, not a full-suite pass or extension of an earlier waiver.
+- Independent source review found no remaining material P1/P2 issue after the
+  effective-state correction. Final isolated tests also cover the widget-lifetime
+  correction below. No live acceptance is claimed.
+
+Review caught that NM's reported WirelessEnabled is the conjunction of retained
+user preference, hardware and kernel-software state. The initial cached-False
+no-op could leave retained On unchanged behind a block. Explicit Off now always
+uses confirmed Properties.Set, with product-state fakes, ACK/cache separation and
+unblock regressions. Known asleep/networking-disabled/unknown manager states are
+refused because NM may ignore those updates; no wake or NetworkingEnabled write is
+attempted. Request acknowledgment and effective state remain weaker than persistent
+preference proof under concurrent daemon/policy changes.
+
+The first GUI run exposed a page-retention cycle through a native GtkBox's new
+radio buttons and strong page closures. New radio and Disconnect handlers now use
+weak page references; the original collectability test remains intact, with added
+retained-widget/late-completion coverage. Initial line-length/format findings were
+corrected through reviewed patches; the final snapshot needed no formatter edits.
+
+All NM.Client, device disconnect, radio PropertySet, scan/join and audio actions
+were mocked before use. Safe local NM/GLib fixtures do not connect to the daemon.
+The setup reused cached locked Python dependencies, real default GI stub variants,
+system Python 3.14.10/GI 3.58.1/Cairo 1.29.2/GTK 4.24 and signature-verified native
+libadwaita 1.10/ministream unpacked only into temporary runs. Reference semantics
+were checked against NM 1.52 source; local NM 1.58.1 was used for safe API contracts,
+not host state. `uv` remained unavailable, so direct tools are qualified equivalents,
+not a successful `uv sync` or installed checkout environment. No new downloads.
+
+HOME/XDG/TMPDIR/native/cache/test outputs were isolated under unique disk-backed
+`~/.cache/agent-test-runs` directories, with private DBus/Broadway pathname sockets
+and disabled host system-bus/audio/compositor endpoints. Owned processes were
+stopped/reaped before exact run-directory removal on both attempts. The temporary
+helper was removed; shared package caches and session history were preserved.
+No live device query, disconnect, Wi-Fi request, scan, credential access, workstation
+app launch, service control, system installation, commit or push occurred. Actual
+hardware, authorization, rfkill, auto-reconnect and persistence behavior remains
+unverified and requires separate operator-approved checks.
+
 ### Wi-Fi discovery and joining: scoped checks passed
 
 The selected extension adds explicit per-adapter Scan, cached nearby-network

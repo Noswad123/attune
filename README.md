@@ -33,8 +33,14 @@ Historical upstream releases remain in [CHANGELOG.md](CHANGELOG.md).
   layer or password store. Entry/Refresh never requests a scan or changes connections.
   **Stop waiting** cancels local tracking, not a connection or saved profile.
   Actions are live, may interrupt networking and stay outside compositor Save/Undo.
-  New hidden/enterprise/WEP/OWE setups, profile editing, Disconnect, VPN/hotspot,
-  radio switches and IP/DNS editing remain outside scope. Live behavior is unverified.
+  **Disconnect** stops selected-device activity while keeping saved profiles.
+  **Wi-Fi (all adapters)** requests NetworkManager's global Wi-Fi state; hardware
+  blocks are shown separately and never bypassed. Because reported Off can hide a
+  retained On preference, **Request Wi-Fi off** sends an explicit Off request even
+  when Off is already displayed. Asleep/networking-disabled managers require
+  outside intervention; Attune does not wake or enable them. New hidden/enterprise/
+  WEP/OWE setups, profile editing, VPN/hotspot and IP/DNS editing remain out of scope.
+  Live behavior is unverified.
   See the [Network boundary](docs/architecture.md#network-existing-profile-activation).
 - Audio: **Devices -> Audio** lists outputs and the observed default, with
   **Use as default output**, a current-default **0–100% volume slider + Apply volume**,

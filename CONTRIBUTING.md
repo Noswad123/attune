@@ -175,7 +175,19 @@ Things to avoid:
   Recognize BSSID-less synthetic APs without breaking configured hidden-profile
   activation; they are not new-join candidates. No scan on build/entry/Refresh,
   automatic service/radio start, profile update/deletion, autoconnect edits to
-  existing profiles, Disconnect, VPN/hotspot, probes or terminal handoffs.
+  existing profiles, VPN/hotspot, probes or terminal handoffs. The user subsequently
+  selected explicit per-device Disconnect and global Wi-Fi requests. Disconnect
+  uses `disconnect_async`, verifies inactive/no-active state and NM's runtime
+  autoconnect suppression after a non-noop, and never edits/deletes saved profiles.
+  Cleanup remains `handler_disconnect`, not the similarly named network action.
+  Global radio changes use confirmed asynchronous Properties.Set/finish and fresh
+  effective-state evidence, never a void/optimistic setter. Reported WirelessEnabled
+  combines user, hardware and kernel-software state: False is not an observable
+  retained Off preference. Every explicit Off sends a request; hardware-blocked On
+  is refused but explicit Off remains available. Refuse asleep, networking-disabled
+  or unknown manager state without waking it or writing NetworkingEnabled. ACK/cache
+  checks are not persistent-preference or physical-RF proof. Keep these controls
+  user-triggered only, stale/lifecycle-bound and outside all compositor save units.
   Bind explicit Connect to the current daemon/device/profile settings identity;
   activation-started is not connected. Verify terminal state and handle uncertain
   outcomes without retry/rollback. Keep this live utility outside compositor

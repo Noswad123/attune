@@ -187,7 +187,18 @@ def network_services(monkeypatch):
     snapshot = network.NetworkSnapshot(":1.42", (device,), "initial")
 
     def service():
-        instance = MagicMock(spec=["refresh", "activate", "scan", "join", "cancel", "close"])
+        instance = MagicMock(
+            spec=[
+                "refresh",
+                "activate",
+                "scan",
+                "join",
+                "disconnect",
+                "set_wireless",
+                "cancel",
+                "close",
+            ]
+        )
         instance.refresh.side_effect = lambda callback: callback(snapshot, None)
 
         def activate(observed, selected_device, selected_profile, callback):
@@ -1040,6 +1051,124 @@ class TestWidgetSmoke:
         assert window.saved_values == saved
         assert list(window._undo._undo_stack) == undo
         assert not config.managed_path().exists()
+
+    def test_network_disconnect_and_radio_actions_keep_profiles_and_editor_drafts(
+        self, app, network_services
+    ):
+        window = HyprModWindow(application=app)
+        service = network_services[-1]
+        profile = network.NetworkProfile(
+            "/org/freedesktop/NetworkManager/Settings/1",
+            "11111111-1111-4111-8111-111111111111",
+            "Office",
+            "unchanged-profile",
+        )
+        device = network.NetworkDevice(
+            "/org/freedesktop/NetworkManager/Devices/2",
+            "wlan0",
+            "802-11-wireless",
+            "activated",
+            profile.uuid,
+            (profile,),
+            True,
+            active_path="/org/freedesktop/NetworkManager/ActiveConnection/3",
+            autoconnect=True,
+            wireless_present=True,
+        )
+        initial = network.NetworkSnapshot(":1.42", (device,), "initial", True, True, True)
+        disconnected_device = replace(
+            device, state="disconnected", active_uuid=None, active_path=None, autoconnect=False
+        )
+        disconnected = replace(initial, devices=(disconnected_device,), observed_at="disconnected")
+        service.refresh.side_effect = lambda callback: callback(initial, None)
+        service.disconnect.side_effect = lambda observed, target, callback: callback(
+            disconnected, None
+        )
+
+        def radio(observed, enabled, callback):
+            adapter = replace(
+                observed.devices[0],
+                state="disconnected" if enabled else "unavailable",
+                available=enabled,
+            )
+            callback(
+                replace(
+                    observed, devices=(adapter,), wireless_enabled=enabled, observed_at="radio"
+                ),
+                None,
+            )
+
+        service.set_wireless.side_effect = radio
+        window._on_option_changed("decoration:rounding", 17)
+        saved = dict(window.saved_values)
+        undo = list(window._undo._undo_stack)
+        service.disconnect.assert_not_called()
+        service.set_wireless.assert_not_called()
+        window.show_page("network")
+        page = window._network_page
+        assert page is not None
+        service.disconnect.assert_not_called()
+        service.set_wireless.assert_not_called()
+        window._set_editor_sensitive(False)
+        assert page._disconnect_buttons[0].is_sensitive()
+        page._disconnect_buttons[0].emit("clicked")
+        assert service.disconnect.call_args.args[:2] == (initial, device)
+        service.set_wireless.assert_not_called()
+        page._wireless_toggle.set_active(False)
+        service.set_wireless.assert_not_called()
+        page._wireless_toggle.set_active(True)
+        page._wireless_toggle.emit("clicked")
+        assert service.set_wireless.call_args.args[:2] == (disconnected, False)
+        assert page._snapshot is not None
+        assert not page._snapshot.devices[0].available
+        assert page._wireless_toggle.is_sensitive()
+        page._wireless_toggle.emit("clicked")
+        assert service.set_wireless.call_args.args[1] is True
+        assert service.set_wireless.call_count == 2
+        assert page._snapshot is not None
+        assert page._snapshot.devices[0].profiles == (profile,)
+        for method in (service.activate, service.scan, service.join):
+            method.assert_not_called()
+        assert window.get_visible_dialog() is None
+        assert window.has_dirty()
+        assert window.saved_values == saved
+        assert list(window._undo._undo_stack) == undo
+        assert not config.managed_path().exists()
+        window._set_editor_sensitive(True)
+
+    def test_network_hardware_block_allows_explicit_off_but_never_on(self, app, network_services):
+        window = HyprModWindow(application=app)
+        service = network_services[-1]
+        device = network.NetworkDevice(
+            "/org/freedesktop/NetworkManager/Devices/2",
+            "wlan0",
+            "802-11-wireless",
+            "unavailable",
+            None,
+            (),
+            False,
+            wireless_present=True,
+        )
+        snapshot = network.NetworkSnapshot(":1.42", (device,), "blocked", False, False, True)
+        service.refresh.side_effect = lambda callback: callback(snapshot, None)
+        service.set_wireless.side_effect = lambda observed, enabled, callback: callback(
+            replace(observed, observed_at="off-request-acknowledged"), None
+        )
+        window.show_page("network")
+        page = window._network_page
+        assert page is not None
+        assert not page._wireless_toggle.is_sensitive()
+        assert page._wireless_off_button.is_sensitive()
+        page._wireless_toggle.emit("clicked")
+        service.set_wireless.assert_not_called()
+        page._wireless_off_button.emit("clicked")
+        assert service.set_wireless.call_args.args[:2] == (snapshot, False)
+        assert service.set_wireless.call_count == 1
+        assert page._snapshot is not None
+        assert page._snapshot.wireless_hardware_enabled is False
+        assert "request completed" in page._status.get_label().lower()
+        for method in (service.activate, service.scan, service.join, service.disconnect):
+            method.assert_not_called()
 
     def test_audio_is_lazy_live_and_independent_of_editor_drafts(self, app, audio_collectors):
         collector, selector = audio_collectors

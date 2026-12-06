@@ -1,4 +1,4 @@
-"""Cached libnm observations and explicit configured activation, Wi-Fi scan and join.
+"""Cached libnm observations and explicit activation, scan, join, disconnect and Wi-Fi.
 
 Call all service methods on GTK's default GLib context, which must keep running
 after close to drain libnm's cancelled asynchronous work. No secrets are requested
@@ -38,6 +38,16 @@ _JOIN_UNCERTAIN = (
     "continue. Refresh and use configured profiles before another attempt. Attune will not "
     "retry, delete the profile, roll back or disconnect."
 )
+_CONTROL_UNCERTAIN = {
+    "disconnect": (
+        " Disconnect outcome is uncertain and may have applied. Refresh before another attempt; "
+        "Attune will not retry or reconnect; this request does not edit saved profiles."
+    ),
+    "wireless": (
+        " Global Wi-Fi software setting outcome is uncertain and may have applied. "
+        "Refresh before another attempt; Attune will not retry or undo the setting."
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -84,13 +94,24 @@ class NetworkDevice:
     access_points: tuple[NetworkAccessPoint, ...] = ()
     last_scan: int = -1
     active_ap_path: str | None = None
+    active_path: str | None = None
+    autoconnect: bool | None = None
+    wireless_present: bool = False
 
 
 @dataclass(frozen=True)
 class NetworkSnapshot:
+    """wireless_enabled is reported/effective state, not the retained user preference.
+
+    wireless_control_available is manager readiness only, never authorization.
+    """
+
     owner: str
     devices: tuple[NetworkDevice, ...]
     observed_at: str
+    wireless_enabled: bool | None = None
+    wireless_hardware_enabled: bool | None = None
+    wireless_control_available: bool | None = None
 
 
 NetworkCallback = Callable[[NetworkSnapshot | None, str | None], None]
@@ -445,6 +466,8 @@ class NetworkService:
                 error += _JOIN_UNCERTAIN if operation.action == "join" else _UNCERTAIN
             elif operation.dispatched and operation.action == "scan":
                 error += " The scan may still finish outside Attune; no connection was requested."
+            elif operation.dispatched and operation.action in _CONTROL_UNCERTAIN:
+                error += _CONTROL_UNCERTAIN[operation.action]
         else:
             self._snapshot = snapshot
         operation.active = None
@@ -557,11 +580,270 @@ class NetworkService:
                     _path(device.get_active_access_point())
                     if kind == _WIFI and device.get_active_access_point() is not None
                     else None,
+                    _path(active) if active is not None else None,
+                    device.get_autoconnect(),
+                    kind == _WIFI and bool(device.is_real()),
                 )
             )
+        manager_state = client.get_state()
+        wireless_control_available = client.networking_get_enabled() is True and manager_state in (
+            NM.State.DISCONNECTED,
+            NM.State.DISCONNECTING,
+            NM.State.CONNECTING,
+            NM.State.CONNECTED_LOCAL,
+            NM.State.CONNECTED_SITE,
+            NM.State.CONNECTED_GLOBAL,
+        )
         if owner != client.get_dbus_name_owner():
             raise NetworkError("NetworkManager restarted during observation. Refresh first.")
-        return NetworkSnapshot(owner, tuple(devices), datetime.now(UTC).isoformat())
+        return NetworkSnapshot(
+            owner,
+            tuple(devices),
+            datetime.now(UTC).isoformat(),
+            client.wireless_get_enabled(),
+            client.wireless_hardware_get_enabled(),
+            wireless_control_available,
+        )
+
+    def disconnect(
+        self, snapshot: NetworkSnapshot, device: NetworkDevice, callback: NetworkCallback
+    ) -> None:
+        """Retain profiles; verify inactivity and NM's runtime autoconnect suppression.
+
+        Other apps or later policy changes can reconnect. Device.Disconnect has no
+        activation-identity argument, so the final cache check is not a daemon-side lock.
+        """
+        operation = self._begin(callback, 30, "disconnect")
+        if operation is None:
+            return
+        try:
+            if snapshot is not self._snapshot or device not in snapshot.devices:
+                raise NetworkError("This network observation is stale. Refresh first.")
+
+            def target() -> tuple[NetworkSnapshot, NetworkDevice, Any]:
+                current = self._observe()
+                found = next((d for d in current.devices if d.path == device.path), None)
+                nm_device = self._client.get_device_by_path(device.path)
+                if (
+                    current.owner != snapshot.owner
+                    or found is None
+                    or found.interface != device.interface
+                    or found.kind != device.kind
+                    or not found.available
+                    or nm_device is None
+                    or _path(nm_device) != device.path
+                    or nm_device.get_iface() != device.interface
+                ):
+                    raise NetworkError("The selected standalone device changed or is unavailable.")
+                if found.active_path is not None and (
+                    found.active_path != device.active_path
+                    or found.active_uuid != device.active_uuid
+                ):
+                    raise NetworkError("The selected activation was replaced. Refresh first.")
+                return current, found, nm_device
+
+            current, found, nm_device = target()
+            if found.active_path is None and found.state == "disconnected":
+                self._finish(operation, current, None)
+                return
+            if (
+                device.active_path is None
+                or found.active_path != device.active_path
+                or found.active_uuid != device.active_uuid
+                or found.state != device.state
+            ):
+                raise NetworkError(
+                    "The selected activation or device state changed. Refresh first."
+                )
+
+            def changed(*_args: Any) -> None:
+                if self._operation is not operation:
+                    return
+                try:
+                    current, found, _ = target()
+                    # NM 1.52 disconnect_cb sets MANUAL_DISCONNECT; exported Autoconnect
+                    # reflects all runtime blocks, not connection.autoconnect in saved settings.
+                    if (
+                        operation.accepted
+                        and found.state == "disconnected"
+                        and found.active_path is None
+                        and found.active_uuid is None
+                        and found.autoconnect is False
+                    ):
+                        self._finish(operation, current, None)
+                except Exception as exc:
+                    self._finish(operation, None, _error(exc))
+
+            for obj, signal in (
+                (self._client, "notify::dbus-name-owner"),
+                (self._client, "notify::nm-running"),
+                (self._client, "device-removed"),
+                (nm_device, "notify"),
+            ):
+                operation.signals.append((obj, obj.connect(signal, changed)))
+
+            def requested(source: Any, result: Any, _data: Any = None) -> None:
+                try:
+                    accepted = source.disconnect_finish(result)
+                    if self._operation is not operation:
+                        return
+                    if not accepted:
+                        raise NetworkError("NetworkManager did not accept Disconnect.")
+                    operation.accepted = True
+                except Exception as exc:
+                    self._finish(operation, None, _error(exc))
+                    return
+                changed()
+
+            _, fresh, _ = target()
+            if (fresh.active_path, fresh.active_uuid, fresh.state) != (
+                device.active_path,
+                device.active_uuid,
+                device.state,
+            ):
+                raise NetworkError(
+                    "The selected activation or device state changed. Refresh first."
+                )
+            operation.dispatched = True
+            nm_device.disconnect_async(operation.cancellable, requested, None)
+        except Exception as exc:
+            self._finish(operation, None, _error(exc))
+
+    def set_wireless(
+        self, snapshot: NetworkSnapshot, enabled: bool, callback: NetworkCallback
+    ) -> None:
+        """Request global NM Wi-Fi software state, not networking or physical RF.
+
+        Off always writes, then waits for ACK, effective False and inactive real
+        managed Wi-Fi devices. Effective False can hide a retained On preference.
+        Effective True permits a read-only On no-op only when the manager is ready.
+        On is not connection proof; NM may autoconnect saved profiles. Readiness is
+        required throughout tracking, but can race daemon execution. ACK and effective
+        state cannot prove preference persistence. No hidden preference is read and
+        no networking override is made.
+        """
+        operation = self._begin(callback, 30, "wireless")
+        if operation is None:
+            return
+        try:
+            if type(enabled) is not bool:
+                raise NetworkError("Wi-Fi software state must be a boolean.")
+            if snapshot is not self._snapshot:
+                raise NetworkError("This network observation is stale. Refresh first.")
+            if not any(d.wireless_present for d in snapshot.devices):
+                raise NetworkError("No observed real Wi-Fi adapter. Refresh first.")
+
+            def target() -> NetworkSnapshot:
+                current = self._observe()
+                if current.owner != snapshot.owner:
+                    raise NetworkError("NetworkManager restarted. Refresh first.")
+                if not any(d.wireless_present for d in current.devices):
+                    raise NetworkError("No present real Wi-Fi adapter. Refresh first.")
+                if current.wireless_control_available is not True:
+                    raise NetworkError(
+                        "NetworkManager is not ready: asleep, networking disabled "
+                        "or state unknown. "
+                        "Attune will not wake it or enable networking."
+                    )
+                if (
+                    type(current.wireless_enabled) is not bool
+                    or type(current.wireless_hardware_enabled) is not bool
+                ):
+                    raise NetworkError(
+                        "Wi-Fi software or hardware state is unknown. Refresh first."
+                    )
+                if enabled and not current.wireless_hardware_enabled:
+                    raise NetworkError("Wi-Fi is hardware-blocked. Attune will not unblock it.")
+                return current
+
+            current = target()
+            if enabled and current.wireless_enabled is True:
+                self._finish(operation, current, None)
+                return
+            if not callable(getattr(self._client, "dbus_set_property", None)) or not callable(
+                getattr(self._client, "dbus_set_property_finish", None)
+            ):
+                raise NetworkError("libnm's confirmed asynchronous property API is unavailable.")
+
+            def changed(*_args: Any) -> None:
+                if self._operation is not operation:
+                    return
+                try:
+                    current = target()
+                    # Subscribe newly added adapters as well as those present at dispatch.
+                    for nm_device in self._client.get_devices():
+                        if not any(obj is nm_device for obj, _ in operation.signals):
+                            operation.signals.append(
+                                (nm_device, nm_device.connect("notify", changed))
+                            )
+                    inactive = all(
+                        d.get_active_connection() is None
+                        and d.get_state()
+                        in (
+                            NM.DeviceState.UNAVAILABLE,
+                            NM.DeviceState.DISCONNECTED,
+                            NM.DeviceState.FAILED,
+                        )
+                        for d in self._client.get_devices()
+                        if d.get_device_type() == NM.DeviceType.WIFI
+                        and d.is_real()
+                        and d.get_managed()
+                    )
+                    if (
+                        operation.accepted
+                        and current.wireless_enabled is enabled
+                        and (enabled or inactive)
+                    ):
+                        self._finish(operation, current, None)
+                except Exception as exc:
+                    self._finish(operation, None, _error(exc))
+
+            for signal in (
+                "notify::dbus-name-owner",
+                "notify::nm-running",
+                "notify::state",
+                "notify::networking-enabled",
+                "notify::wireless-enabled",
+                "notify::wireless-hardware-enabled",
+                "device-added",
+                "device-removed",
+            ):
+                operation.signals.append((self._client, self._client.connect(signal, changed)))
+            changed()
+            if self._operation is not operation:
+                return
+
+            def requested(source: Any, result: Any, _data: Any = None) -> None:
+                try:
+                    accepted = source.dbus_set_property_finish(result)
+                    if self._operation is not operation:
+                        return
+                    if not accepted:
+                        raise NetworkError(
+                            "NetworkManager did not accept the Wi-Fi software setting."
+                        )
+                    operation.accepted = True
+                except Exception as exc:
+                    self._finish(operation, None, _error(exc))
+                    return
+                changed()
+
+            target()
+            operation.dispatched = True
+            # NM 1.52 nm-client.c: Properties.Set to the client's unique daemon owner;
+            # unlike wireless_set_enabled this reports authorization errors, with no cache write.
+            self._client.dbus_set_property(
+                "/org/freedesktop/NetworkManager",
+                "org.freedesktop.NetworkManager",
+                "WirelessEnabled",
+                GLib.Variant("b", enabled),
+                30000,
+                operation.cancellable,
+                requested,
+                None,
+            )
+        except Exception as exc:
+            self._finish(operation, None, _error(exc))
 
     def _target(
         self,
@@ -1047,12 +1329,12 @@ class NetworkService:
             self._finish(operation, None, _error(exc))
 
     def cancel(self) -> None:
-        """Stop waiting locally, not the daemon's scan, save or activation."""
+        """Stop local tracking, not a dispatched NetworkManager action."""
         if self._operation is not None:
             self._finish(self._operation, None, "Stopped waiting; local tracking cancelled.")
 
     def close(self) -> None:
-        """Cancel local observation/tracking only; never undo a dispatched activation."""
+        """Cancel local tracking only; never undo a dispatched NetworkManager action."""
         self._closed = True
         operation = self._operation
         self._snapshot = None

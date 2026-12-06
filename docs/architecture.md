@@ -160,6 +160,55 @@ actual state; a newly visible profile prevents duplicate creation on another cli
 All callbacks are lifecycle/operation-bound, and all radio/profile operations in
 tests are mocked. Live scan timing, hardware and desktop-agent behavior are unverified.
 
+#### Disconnect and global Wi-Fi controls
+
+An explicit device-row **Disconnect** is admitted for observed supported standalone
+Ethernet/Wi-Fi activity. Bind it to snapshot generation, daemon owner, device path/
+interface and transient active-connection path/UUID/state, not only a profile UUID
+that can be reactivated. Recheck immediately before `disconnect_async`. Its finish
+callback is acknowledgment, not inactivity proof: non-noop success requires no
+active connection, disconnected device state and reported runtime device autoconnect
+False. This runtime suppression is not a saved profile's autoconnect setting and is
+not a permanent guarantee against other tools or future policy changes. Fresh
+already-inactive observations may return a read-only no-op without setting that block.
+No profile edit/delete or implicit reconnect is performed. Device.Disconnect has no
+expected-active-path argument, so preflight cannot eliminate daemon-side races.
+
+The page also exposes one **Wi-Fi (all adapters)** control, never a per-adapter
+radio toggle. `wireless_present` records real Wi-Fi presence separately from
+connection availability, allowing On when software-off makes a device unavailable.
+Radio flags are observed separately, but `WirelessEnabled` is an effective result
+of user preference, hardware and kernel-software state, not an independent retained
+user preference. Hardware blocking can force reported False while user preference
+remains On. The UI labels this as manager-reported state and exposes explicit
+**Request Wi-Fi off** while reported Off. On is refused under hardware block;
+Off does not alter the hardware block. Programmatic toggle updates do not write.
+
+Global requests use `NM.Client.dbus_set_property` for the manager's WirelessEnabled
+property and its error-reporting finish callback, not `wireless_set_enabled` or an
+optimistic local property assignment. Every eligible explicit False sends the
+confirmed request, even when effective False was already cached. Only effective
+On with a requested On can be a read-only no-op. Non-noop Off waits for ACK,
+effective False and all current real managed Wi-Fi devices to be inactive/no-active;
+newly added adapters are subscribed too. On verifies the reported flags, not a
+connection or Internet access, and NM's normal saved-profile autoconnect can run.
+
+`wireless_control_available` is cached manager readiness only: networking enabled
+and a known awake NM state. It is not authorization. Refuse unknown/asleep/networking-
+disabled states before a write, and report uncertainty on readiness loss afterward.
+Do not write NetworkingEnabled, start services or bypass rfkill to make a request
+work. NM can ignore radio updates while sleeping/networking-disabled; cached checks
+cannot make its execution atomic. ACK plus effective False is not independently
+verified persistent preference storage, cross-restart behavior or physical RF state.
+
+Both actions share the existing operation slot, deadlines, callback retirement,
+cancellation and stale-Refresh recovery. A timeout, lost reply or replacement
+activity is uncertain, not a reason to disconnect a new target, reconnect, retry,
+edit profiles or roll back the global setting. New radio/Disconnect widget callbacks
+weakly reference the page, so native child widgets and deferred completions cannot
+keep the closed page alive. All action tests are mocked; live checks need separate
+operator permission because either control can interrupt connectivity.
+
 ### Audio output selection
 
 `AudioPage` is an independent live utility under Devices in both normal editor
