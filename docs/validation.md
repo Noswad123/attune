@@ -5,6 +5,70 @@ M0 checks in [ROADMAP.md](../ROADMAP.md) remain pending explicit manual acceptan
 
 ## Current status
 
+### Wi-Fi discovery and joining: scoped checks passed
+
+The selected extension adds explicit per-adapter Scan, cached nearby-network
+signal/security/current state, and Connect and save for open, WPA2-Personal and
+WPA3-Personal networks. New profiles are saved by NetworkManager with user-restricted
+permissions, selected-interface binding and disclosed autoconnect choice. Normal
+NM completion may also bind the selected AP. An existing desktop NM credential
+agent handles passwords; Attune neither requests secrets nor stores credentials.
+Enterprise/hidden/WEP/OWE and non-infrastructure new setup remain unsupported.
+
+Final checks used an isolated snapshot of `da6a37d` plus this local increment,
+with no formatter changes to the final snapshot:
+
+- Locked/hash-verified **Ruff 0.15.13** check passed; format left **231 files unchanged**.
+- Cached npm **Pyright 1.1.414**: **0 errors, 218 GI source-resolution warnings**;
+  not warning-free or lock-exact 1.1.409 validation.
+- `pytest tests/test_network.py tests/test_audio.py tests/test_focused_ui.py
+  tests/test_focused_window.py -q -ra --tb=short`: **593 passed in 2.12 seconds**.
+- Four opt-in Broadway files (`test_network_page_gui.py`, `test_audio_page_gui.py`,
+  `test_bluetooth_page_gui.py`, `test_gui_smoke.py`): **214 passed, 2 skipped,
+  723 warnings in 9.10 seconds**. Existing restoration skips remain; GI/Python/GTK
+  deprecations are not claimed cleared. This is not every GUI suite.
+- The historical full suite was **not rerun for this increment**. These are scoped
+  results, not a new full-suite pass or extension of an earlier waiver. Historical
+  timeout and continuation evidence below is not combined into a new total.
+- Independent final source review found no remaining material P1/P2 issue after
+  the normal-completion corrections below. It is not live hardware/agent acceptance.
+
+Source review and isolated checks caught integration cases missed by initial
+fakes: NM's normal interface-name completion; selected-BSSID completion on
+manufacturer-default SSIDs; and BSSID-less synthetic APs used while activating
+existing hidden profiles. The implementation verifies expected completed bindings,
+rejects foreign/malformed bindings, and excludes unidentifiable APs from nearby
+candidates without failing unrelated inventory. Compatible existing-profile
+duplicates are checked against the selected device rather than only decoded SSID.
+Tests now simulate those daemon transitions as well as local libnm variant contracts.
+
+Stale Scan previously remained enabled after backend snapshot invalidation; it now
+requires successful Refresh just like other actions. Parametrized GTK lifecycle
+tests received unique application IDs to avoid duplicate DBus registration. Dynamic
+ActionRows disable markup before assigning titles/subtitles; tests check actual
+internal label text and absence of markup parse warnings, not just property getters.
+Final Pyright also required explicit optional-AP narrowing before signal registration,
+without asserts, ignored diagnostics or fake stubs. Snapshot format changes were
+applied through reviewed patches before the final run.
+
+All NM.Client, scan, join, profile and audio operations were mocked. The setup
+reused hash/signature-verified caches and the prior isolated-runtime pattern:
+Python 3.14.10, GI 3.58.1, Cairo 1.29.2, GTK 4.24/libadwaita 1.10, local libnm 1.58.1
+contract objects and real default GI stub variants. Reference API behavior was
+checked against NetworkManager 1.52.0 source. Missing native libraries were
+unpacked into a temporary venv/run, not installed. `uv` remained unavailable, so
+direct tools are qualified equivalents, not a successful `uv sync` or checkout `.venv`.
+
+Each run had disk-backed HOME/XDG/TMPDIR/cache/native/test outputs, disabled host
+system-bus/audio/compositor endpoints, and private DBus/Broadway pathname sockets
+without host service activation or a TCP display listener. Owned children were
+stopped/reaped before exact run-directory removal on all attempts. The bounded
+helper was removed after validation; shared caches and session history remain
+untouched. No new downloads, workstation app launch, live scan/connection/query,
+credential read, service/radio change, system installation, commit or push occurred.
+Actual device scan timing, SAE/driver support, authorization/secret-agent ordering
+and live profile persistence remain unverified and need separate operator permission.
+
 ### Audio volume and mute: scoped checks passed
 
 The user selected current-default volume/mute controls after choosing to leave the

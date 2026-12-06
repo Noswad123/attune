@@ -54,7 +54,8 @@ The supported interface follows NetworkManager
 Its discovery uses the current bus owner without a StartServiceByName workflow.
 Attune never installs or starts NetworkManager or creates a secret agent. It
 serializes only `WITH_NON_SECRET` cached settings, never calls GetSecrets, and
-stores only transient identities/fingerprints, not profiles or credentials.
+stores no local profile/credential files. Explicit new-profile creation through
+NetworkManager is described below; configured-profile Connect does not create one.
 Configured profiles are not necessarily disk-persisted. Profile fingerprints omit
 the daemon-maintained last-activation timestamp, not user configuration changes.
 
@@ -69,7 +70,8 @@ arbitrary raw bus error text/settings.
 
 Admit only existing standalone Ethernet/infrastructure Wi-Fi profiles on realized
 managed supported devices. Reject shared-IP/hotspot, controller/port relationships,
-secondary connections and unsupported setting groups. No profile creation/editing,
+secondary connections and unsupported setting groups. Configured-profile Connect
+performs no profile creation/editing,
 autoconnect/priority changes, Disconnect, radio/global switches, VPN management,
 IP/DNS editing, scans, probes, logs or terminal handoffs. Explicit activation can
 still cause normal daemon traffic/scans and change routes/DNS or affect existing
@@ -97,6 +99,66 @@ Network contributes no compositor dirty state, Pending row, output file, Save or
 Undo unit. It remains usable under editor locks. Offline tests replace all
 `NM.Client`/bus interactions; optional local NM/GLib serialization cases exercise
 real variant/secret-filter contracts without constructing a client.
+
+#### Nearby Wi-Fi discovery and joining
+
+Normal observation now includes cached AP metadata on Wi-Fi devices without
+requesting a scan. A per-adapter **Scan** is explicit and bounded to 30 seconds.
+`request_scan_finish` is only acknowledgment: successful scan observation also
+requires last-scan to advance. No automatic scan, radio enable, service start or
+connectivity probe is performed on build/entry/Refresh. NM can scan independently.
+Cached observations and empty/unavailable states are labeled rather than presented
+as live discovery. Failed/cancelled operations require successful Refresh before
+Scan or connection actions can use a backend snapshot again.
+
+Nearby selections bind raw SSID bytes, AP D-Bus path, BSSID, infrastructure mode,
+security flags, device path/interface, owner and snapshot generation. Decoded names
+are literal display/profile labels, not identity; duplicate names and non-UTF8 or
+control bytes must not select the wrong AP. Strength is observation, not identity.
+Last-seen uses NM's boottime clock, with a 120-second new-join freshness bound.
+BSSID-less synthetic APs created during existing hidden-profile activation are
+omitted from nearby candidates without failing unrelated profile/device inventory.
+Malformed nonempty BSSIDs still fail validation. This does not enable new hidden setup.
+
+Only **Connect and save** dispatches `AddAndActivateConnection2` with `persist=disk`.
+It creates a new UUID and user-restricted profile for the selected interface, not
+an Attune config file. The visible autoconnect checkbox defaults true, is retained
+across Scan/Refresh for the same device identity and affects only that new profile.
+Revalidate AP/security/freshness immediately before dispatch; do not substitute
+another AP, device or existing profile. Existing matching profiles are checked for
+cached device compatibility before refusing duplication. No expected-version
+transaction exists, so concurrent external creation cannot be made atomic.
+
+New joins admit unencrypted open networks and RSN/CCMP WPA2-Personal or
+WPA3-Personal. SAE-capable transition APs use SAE with required PMF, not an automatic
+WPA2 fallback. WPA2 uses `wpa-psk`; WPA3 uses `sae`; both use agent-owned PSK flags
+without supplying a PSK. Unknown/nonpersonal AKMs, enterprise, WEP/OWE, ad-hoc and
+new hidden-network setup remain unsupported. Existing configured activation is
+separate and retains its previous scope.
+
+The running desktop NetworkManager secret agent handles password prompts and
+keyring policy. A PolicyKit agent alone is not that secret agent. Attune neither
+requests secrets nor implements a credential agent, and a saved profile is not
+proof its credentials were remembered. Missing agents, denied/cancelled prompts,
+driver incompatibility or authentication failures are visible without password
+values or arbitrary private bus errors being displayed/logged.
+
+The AddAndActivate reply is started state, not connected/saved proof. Track the
+returned active connection/new settings path, intended UUID, raw SSID, security,
+permissions/autoconnect and selected device/AP through activation and reported
+disk-saved state. Normal NM completion adds the selected interface and may lock
+manufacturer-default SSIDs to the selected AP. Verify those exact bindings; reject
+foreign/malformed BSSID, foreign interface, hidden/permanent-MAC restrictions or
+security changes.
+Do not strip or update the saved profile to force a preferred policy after creation.
+Reported saved state is NM's API evidence, not an app filesystem inspection.
+
+Join failure, timeout, closed-page or **Stop waiting** can occur after a profile was
+saved and while connection continues. They stop local tracking only, with explicit
+uncertainty and no retry, deletion, rollback or disconnect. Refresh reconciles
+actual state; a newly visible profile prevents duplicate creation on another click.
+All callbacks are lifecycle/operation-bound, and all radio/profile operations in
+tests are mocked. Live scan timing, hardware and desktop-agent behavior are unverified.
 
 ### Audio output selection
 

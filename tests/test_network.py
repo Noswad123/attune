@@ -25,8 +25,10 @@ class DeviceState(IntEnum):
     UNMANAGED = 10
     UNAVAILABLE = 20
     DISCONNECTED = 30
+    PREPARE = 40
     NEED_AUTH = 60
     ACTIVATED = 100
+    FAILED = 120
 
     @property
     def value_nick(self):
@@ -72,6 +74,8 @@ class Connection(Signals):
             "ipv6": {"method": "auto"},
         }
         self.serializations = []
+        self.unsaved = False
+        self.flags = 0
 
     def to_dbus(self, flags):
         self.serializations.append(flags)
@@ -79,6 +83,50 @@ class Connection(Signals):
 
     def get_uuid(self):
         return self.settings["connection"]["uuid"]
+
+    def get_unsaved(self):
+        return self.unsaved
+
+    def get_flags(self):
+        return self.flags
+
+
+class AccessPoint(Signals):
+    def __init__(self, suffix="1", ssid=b"nearby\xff", bssid="02:00:00:00:00:01"):
+        super().__init__()
+        self.path = ROOT + "AccessPoint/" + suffix
+        self.ssid = ssid
+        self.bssid = bssid
+        self.strength = 70
+        self.flags = 1
+        self.wpa = 0
+        self.rsn = 0x188
+        self.mode = 2
+        self.seen = 995
+
+    def get_ssid(self):
+        return GLib.Bytes.new(self.ssid) if self.ssid else None
+
+    def get_bssid(self):
+        return self.bssid
+
+    def get_strength(self):
+        return self.strength
+
+    def get_flags(self):
+        return self.flags
+
+    def get_wpa_flags(self):
+        return self.wpa
+
+    def get_rsn_flags(self):
+        return self.rsn
+
+    def get_mode(self):
+        return self.mode
+
+    def get_last_seen(self):
+        return self.seen
 
 
 class Device(Signals):
@@ -95,6 +143,14 @@ class Device(Signals):
         self.active: Any = None
         self.connections = [connection]
         self.disconnect_calls = 0
+        self.aps = []
+        self.last_scan = 990000
+        self.active_ap = None
+        self.scans = []
+        self.scan_finishes = 0
+        self.compatibility_checks = []
+        self.compatibility_error: Exception | None = None
+        self.compatibility_result = True
 
     def disconnect(self, cancellable=None):
         self.disconnect_calls += 1
@@ -129,6 +185,40 @@ class Device(Signals):
 
     def get_available_connections(self):
         return self.connections
+
+    def connection_compatible(self, connection):
+        self.compatibility_checks.append(connection)
+        if self.compatibility_error is not None:
+            raise self.compatibility_error
+        interface = connection.settings["connection"].get("interface-name")
+        if interface is not None and interface != self.interface:
+            raise GLib.Error.new_literal(
+                GLib.quark_from_string("attune-test-device-error"),
+                "Offline incompatible interface",
+                3,
+            )
+        return self.compatibility_result
+
+    def get_access_points(self):
+        return self.aps
+
+    def get_access_point_by_path(self, path):
+        return next((ap for ap in self.aps if ap.path == path), None)
+
+    def get_last_scan(self):
+        return self.last_scan
+
+    def get_active_access_point(self):
+        return self.active_ap
+
+    def request_scan_async(self, cancel, callback, data):
+        self.scans.append((cancel, callback, data))
+
+    def request_scan_finish(self, result):
+        self.scan_finishes += 1
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 class Active(Signals):
@@ -170,6 +260,10 @@ class Client(Signals):
         self.requests = []
         self.finish_calls = 0
         self.start_error: Exception | None = None
+        self.joins = []
+        self.join_finishes = 0
+        self.wireless = True
+        self.hardware = True
 
     def get_nm_running(self):
         return self.running
@@ -188,6 +282,28 @@ class Client(Signals):
 
     def get_active_connections(self):
         return self.actives
+
+    def get_connections(self):
+        return self.connections
+
+    def wireless_get_enabled(self):
+        return self.wireless
+
+    def wireless_hardware_get_enabled(self):
+        return self.hardware
+
+    def add_and_activate_connection2(
+        self, partial, device, specific, options, cancel, callback, data
+    ):
+        if self.start_error:
+            raise self.start_error
+        self.joins.append((partial, device, specific, options, cancel, callback, data))
+
+    def add_and_activate_connection2_finish(self, result):
+        self.join_finishes += 1
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     def activate_connection_async(self, connection, device, specific, cancel, callback, data):
         if self.start_error:
@@ -228,6 +344,11 @@ def backend(monkeypatch):
         cancellations.append(cancel)
         return cancel
 
+    def partial_from_dbus(variant):
+        connection = Connection(WIFI, "new")
+        connection.settings = variant.unpack()
+        return connection
+
     nm = SimpleNamespace(
         Client=SimpleNamespace(new_async=new_async, new_finish=MagicMock(side_effect=new_finish)),
         Object=SimpleNamespace(get_path=lambda obj: obj.path),
@@ -236,16 +357,23 @@ def backend(monkeypatch):
         ActiveConnectionState=ActiveState,
         ActiveConnectionStateReason=SimpleNamespace(NO_SECRETS=9, LOGIN_FAILED=10),
         DeviceStateReason=SimpleNamespace(NO_SECRETS=7),
+        DeviceError=SimpleNamespace(FAILED=0, INVALIDCONNECTION=2, INCOMPATIBLECONNECTION=3),
+        device_error_quark=lambda: GLib.quark_from_string("attune-test-device-error"),
         ConnectionSerializationFlags=SimpleNamespace(WITH_NON_SECRET=1),
-        ManagerError=SimpleNamespace(PERMISSION_DENIED=1),
+        ManagerError=SimpleNamespace(PERMISSIONDENIED=1),
         AgentManagerError=SimpleNamespace(
-            NO_SECRETS=4,
-            NOT_REGISTERED=3,
-            USER_CANCELED=5,
-            PERMISSION_DENIED=1,
+            NOSECRETS=4,
+            NOTREGISTERED=3,
+            USERCANCELED=5,
+            PERMISSIONDENIED=1,
         ),
         manager_error_quark=lambda: 101,
         agent_manager_error_quark=lambda: 102,
+        SimpleConnection=SimpleNamespace(new_from_dbus=partial_from_dbus),
+        SettingSecretFlags=SimpleNamespace(AGENT_OWNED=1),
+        SettingWirelessSecurityPmf=SimpleNamespace(REQUIRED=3),
+        SettingsConnectionFlags=SimpleNamespace(UNSAVED=1, VOLATILE=4),
+        utils_get_timestamp_msec=lambda: 1000000,
     )
     monkeypatch.setattr(network, "NM", nm)
     monkeypatch.setattr(
@@ -276,6 +404,8 @@ def backend(monkeypatch):
     assert not client.handlers and not device.handlers and not connection.handlers
     assert device.disconnect_calls == 0
     assert all(not active.handlers for active in client.actives)
+    assert all(not ap.handlers for d in client.devices for ap in d.aps)
+    assert all(not c.handlers for c in client.connections)
     for cancel in cancellations:
         cancel.cancel.assert_called_once()
 
@@ -393,6 +523,8 @@ class TestSerialization:
             UUID,
             "Offline variant fixture",
             network.profile_fingerprint(profile_variant.unpack()),
+            bytes(profile_variant.unpack()[WIFI]["ssid"]),
+            "open",
         )
         serialize.assert_called_once_with(backend.nm.ConnectionSerializationFlags.WITH_NON_SECRET)
 
@@ -638,6 +770,54 @@ class TestObservation:
 
 
 class TestActivation:
+    @pytest.mark.parametrize("missing_bssid", [None, ""])
+    @pytest.mark.parametrize("resolution", ["populated", "replaced"])
+    def test_configured_hidden_activation_survives_synthetic_ap(
+        self, backend, missing_bssid, resolution
+    ):
+        wifi = Connection(WIFI)
+        wifi.settings[WIFI]["hidden"] = True
+        backend.device.kind, backend.device.interface = 2, "wlan0"
+        backend.device.connections = [wifi]
+        wired = Connection(suffix="2")
+        wired.settings["connection"]["uuid"] = "22222222-2222-4222-8222-222222222222"
+        ethernet = Device(wired)
+        ethernet.path, ethernet.interface = ROOT + "Devices/2", "eth0"
+        backend.client.devices.append(ethernet)
+        backend.client.connections = [wifi, wired]
+        backend.connection = wifi
+        calls = activate(backend)
+        placeholder = AccessPoint(ssid=b"test", bssid=missing_bssid)
+        placeholder.flags, placeholder.rsn = 0, 0
+        placeholder.seen = -1
+        backend.device.aps = [placeholder]
+        backend.device.active_ap = placeholder
+        backend.device.state = DeviceState.PREPARE
+        active = accepted(backend)
+        backend.device.emit("notify::active-access-point")
+        assert not calls
+        current = backend.service._observe()
+        assert current.devices[0].access_points == ()
+        assert current.devices[0].profiles and current.devices[0].active_ap_path == placeholder.path
+        assert current.devices[1].available and current.devices[1].profiles[0].path == wired.path
+        if resolution == "replaced":
+            real_ap = AccessPoint("2", ssid=b"test")
+            real_ap.flags, real_ap.rsn = 0, 0
+            backend.device.aps = [real_ap]
+            backend.device.active_ap = real_ap
+        else:
+            placeholder.bssid, placeholder.seen = "02:00:00:00:00:01", 995
+        backend.device.emit("notify::active-access-point")
+        assert not calls
+        active.state = ActiveState.ACTIVATED
+        backend.device.state = DeviceState.ACTIVATED
+        active.emit("notify::state")
+        assert len(calls) == 1 and calls[0][1] is None
+        assert len(calls[0][0].devices[0].access_points) == 1
+        assert calls[0][0].devices[1].available
+        assert backend.client.requests[0][:3] == (wifi, backend.device, None)
+        assert not backend.client.joins and not backend.device.scans
+
     def test_infrastructure_wifi_uses_existing_profile_without_specific_ap_or_scan(self, backend):
         wifi = Connection(WIFI)
         backend.device.kind = 2
@@ -907,6 +1087,20 @@ class TestLifetime:
 
 
 class TestSafeErrors:
+    def test_optional_real_error_enum_abi_is_sanitized(self):
+        nm = network.NM
+        if nm is None:
+            pytest.skip("Optional libnm GI namespace is unavailable")
+        for domain, code, expected in (
+            (nm.manager_error_quark(), nm.ManagerError.PERMISSIONDENIED, "authorization"),
+            (nm.agent_manager_error_quark(), nm.AgentManagerError.NOSECRETS, "needs secrets"),
+            (nm.agent_manager_error_quark(), nm.AgentManagerError.NOTREGISTERED, "no registered"),
+            (nm.agent_manager_error_quark(), nm.AgentManagerError.USERCANCELED, "cancelled"),
+        ):
+            error = GLib.Error.new_literal(domain, "PRIVATE-CREDENTIAL", int(code))
+            message = network._error(error)
+            assert expected in message and "PRIVATE" not in message
+
     @pytest.mark.parametrize(
         "domain,code,expected",
         [
@@ -936,3 +1130,892 @@ class TestSafeErrors:
             *_, callback, data = backend.client.requests[0]
             callback(backend.client, error, data)
         assert expected in calls[0][1] and "PRIVATE" not in calls[0][1]
+
+
+def nearby(backend):
+    backend.device.kind = 2
+    backend.device.interface = "wlan0"
+    backend.device.connections = []
+    backend.client.connections = []
+    ap = AccessPoint()
+    backend.device.aps = [ap]
+    return ap
+
+
+def join(backend, *, autoconnect=True):
+    snapshot = observed(backend)
+    device = snapshot.devices[0]
+    calls = []
+    backend.service.join(
+        snapshot,
+        device,
+        device.access_points[0],
+        lambda *a: calls.append(a),
+        autoconnect=autoconnect,
+    )
+    return calls
+
+
+def joined(backend, *, publish=True, lock_bssid=False):
+    partial, device, _path, _options, _cancel, callback, data = backend.client.joins[-1]
+    remote = Connection(WIFI, "42")
+    remote.settings = deepcopy(partial.settings)
+    remote.settings["connection"]["interface-name"] = device.interface
+    if lock_bssid:
+        selected = device.get_access_point_by_path(_path)
+        remote.settings[WIFI]["bssid"] = list(bytes.fromhex(selected.bssid.replace(":", "")))
+    if publish:
+        backend.client.connections.append(remote)
+        device.connections.append(remote)
+    active = Active(device, remote)
+    backend.client.actives.append(active)
+    device.active = active
+    callback(backend.client, (active, GLib.Variant("a{sv}", {})), data)
+    return active, remote
+
+
+def connected(backend, active):
+    active.state = ActiveState.ACTIVATED
+    backend.device.state = DeviceState.ACTIVATED
+    backend.device.active_ap = backend.device.aps[0]
+    active.emit("notify::state")
+
+
+class TestNearby:
+    @pytest.mark.parametrize("missing_bssid", [None, ""])
+    def test_synthetic_ap_does_not_hide_real_nearby_or_ethernet(self, backend, missing_bssid):
+        ap = nearby(backend)
+        placeholder = AccessPoint("2", ssid=b"configured", bssid=missing_bssid)
+        backend.device.aps.append(placeholder)
+        backend.device.active_ap = placeholder
+        wired = Connection(suffix="2")
+        ethernet = Device(wired)
+        ethernet.path, ethernet.interface = ROOT + "Devices/2", "eth0"
+        backend.client.devices.append(ethernet)
+        snapshot = observed(backend)
+        assert len(snapshot.devices[0].access_points) == 1
+        assert snapshot.devices[0].access_points[0].path == ap.path
+        assert snapshot.devices[0].active_ap_path == placeholder.path
+        assert snapshot.devices[1].available and snapshot.devices[1].profiles[0].path == wired.path
+        assert not backend.device.scans and not backend.client.requests and not backend.client.joins
+
+    @pytest.mark.parametrize("bssid", ["invalid", " ", "02:00:00:00:00", "02:00:00:00:00:GG", 0])
+    def test_nonempty_malformed_ap_bssid_is_not_silently_ignored(self, backend, bssid):
+        nearby(backend).bssid = bssid
+        calls = []
+        backend.service.refresh(lambda *args: calls.append(args))
+        _, callback, data = backend.new_requests[-1]
+        callback(None, backend.client, data)
+        assert len(calls) == 1 and calls[0][0] is None
+        assert "invalid access point BSSID" in calls[0][1]
+
+    @pytest.mark.parametrize(
+        "ssid,label",
+        [(b"Cafe", "Cafe"), (b"Cafe\n", "Cafe\\n"), (b"\xff", "\\xff"), (b"", "Hidden SSID")],
+    )
+    def test_ssid_label_is_readable_without_using_display_text_as_identity(self, ssid, label):
+        assert network.ssid_label(ssid) == label
+
+    @pytest.mark.parametrize(
+        "ssid,mode,flags,wpa,rsn,expected",
+        [
+            (b"a", 2, 0, 0, 0, "open"),
+            (b"a", 2, 8, 0, 0, "open"),
+            (b"a", 2, 1, 0, 0x188, "wpa2-personal"),
+            (b"a", 2, 1, 0x1CC, 0x188, "wpa2-personal"),
+            (b"a", 2, 1, 0, 0x488, "wpa3-personal"),
+            (b"a", 2, 1, 0, 0x588, "wpa3-personal"),
+            (b"a", 2, 1, 0x1CC, 0x588, "wpa3-personal"),
+            (b"a", 2, 0, 0, 0x488, "unsupported"),
+            (b"a", 2, 1, 0, 0x408, "unsupported"),
+            (b"a", 2, 1, 0, 0x480, "unsupported"),
+            (b"a", 2, 1, 0, 0x444, "unsupported"),
+            (b"a", 2, 1, 0, 0x688, "unsupported"),
+            (b"a", 2, 1, 0, 0xC88, "unsupported"),
+            (b"a", 2, 1, 0, 0x1488, "unsupported"),
+            (b"a", 2, 1, 0, 0x2488, "unsupported"),
+            (b"a", 2, 1, 0, 0x4488, "unsupported"),
+            (b"a", 2, 1, 0x288, 0x488, "unsupported"),
+            (b"a", 2, 1, 0x488, 0x188, "unsupported"),
+            (b"a", 2, 1, 0, 0, "unsupported"),
+            (b"a", 2, 1, 0x144, 0, "unsupported"),
+            (b"a", 2, 1, 0, 0x288, "unsupported"),
+            (b"a", 2, 0, 0, 0x888, "unsupported"),
+            (b"a", 2, 0, 0, 0x1000, "unsupported"),
+            (b"a", 2, 1, 0, 0x2188, "unsupported"),
+            (b"a", 2, 0x10, 0, 0, "unsupported"),
+            (b"a", 2, 1, 0, 0x4188, "unsupported"),
+            (b"a", 2, 0, 0, 0x188, "unsupported"),
+            (b"a", 1, 0, 0, 0, "unsupported"),
+            (b"a", 3, 0, 0, 0, "unsupported"),
+            (b"", 2, 0, 0, 0, "hidden-unsupported"),
+            (b"\0\0", 2, 0, 0, 0, "hidden-unsupported"),
+        ],
+    )
+    def test_security_never_infers_open_or_downgrades(self, ssid, mode, flags, wpa, rsn, expected):
+        assert network.access_point_security(ssid, mode, flags, wpa, rsn) == expected
+
+    def test_cached_raw_identity_per_ap_and_adapter(self, backend):
+        ap = nearby(backend)
+        second = AccessPoint("2", ap.ssid, "02:00:00:00:00:02")
+        backend.device.aps.append(second)
+        other = Device(Connection(WIFI))
+        other.path, other.interface, other.kind = ROOT + "Devices/2", "wlan1", 2
+        other.aps = [ap]
+        backend.client.devices.append(other)
+        snapshot = observed(backend)
+        first, another = snapshot.devices
+        assert len(first.access_points) == 2
+        a, b = first.access_points
+        assert a.ssid == b.ssid == b"nearby\xff"
+        assert a.bssid != b.bssid and a.path != b.path
+        assert a.strength == 70 and a.fresh and a.joinable
+        assert a.device_path != another.access_points[0].device_path
+        assert first.last_scan == 990000 and first.active_ap_path is None
+        assert not backend.device.scans and not other.scans and not backend.client.joins
+        with pytest.raises(FrozenInstanceError):
+            setattr(a, "ssid", b"wrong")
+
+    @pytest.mark.parametrize("seen,fresh", [(-1, False), (879, False), (880, True), (1001, False)])
+    def test_freshness_uses_boottime_seconds(self, backend, seen, fresh):
+        nearby(backend).seen = seen
+        assert observed(backend).devices[0].access_points[0].fresh is fresh
+
+    def test_ethernet_has_semantically_empty_wifi_fields(self, backend):
+        device = observed(backend).devices[0]
+        assert device.access_points == () and device.last_scan == -1
+        assert device.active_ap_path is None
+
+
+class TestScan:
+    def test_ack_is_not_completion_last_scan_must_advance(self, backend):
+        nearby(backend)
+        snapshot = observed(backend)
+        calls = []
+        backend.service.scan(snapshot, snapshot.devices[0], lambda *a: calls.append(a))
+        cancel, callback, data = backend.device.scans[0]
+        callback(backend.device, True, data)
+        assert not calls
+        backend.device.emit("notify::last-scan")
+        assert not calls
+        backend.device.last_scan += 1000
+        backend.device.emit("notify::last-scan")
+        assert len(calls) == 1 and calls[0][1] is None
+        assert calls[0][0].devices[0].last_scan == 991000
+        assert not backend.client.requests and not backend.client.joins
+        cancel.cancel.assert_called_once()
+
+    def test_scan_before_ack_is_observed_after_acceptance(self, backend):
+        nearby(backend)
+        snapshot = observed(backend)
+        calls = []
+        backend.service.scan(snapshot, snapshot.devices[0], lambda *a: calls.append(a))
+        backend.device.last_scan += 1
+        backend.device.emit("notify::last-scan")
+        assert not calls
+        _, callback, data = backend.device.scans[0]
+        callback(backend.device, True, data)
+        assert len(calls) == 1 and calls[0][1] is None
+
+    @pytest.mark.parametrize("change", ["owner", "gone", "unmanaged", "rfkill"])
+    def test_scan_tracking_identity_failures(self, backend, change):
+        nearby(backend)
+        snapshot = observed(backend)
+        calls = []
+        backend.service.scan(snapshot, snapshot.devices[0], lambda *a: calls.append(a))
+        if change == "owner":
+            backend.client.owner = ":1.99"
+        elif change == "gone":
+            backend.client.devices.clear()
+        elif change == "unmanaged":
+            backend.device.managed = False
+        else:
+            backend.client.hardware = False
+        backend.client.emit("device-removed")
+        assert len(calls) == 1 and calls[0][1]
+        assert "uncertain" not in calls[0][1] and "no connection" in calls[0][1]
+        assert not backend.device.handlers
+
+    @pytest.mark.parametrize("terminal", ["timeout", "cancel", "close", "denied", "false"])
+    def test_scan_terminal_and_late_callbacks(self, backend, terminal):
+        nearby(backend)
+        snapshot = observed(backend)
+        calls = []
+        backend.service.scan(snapshot, snapshot.devices[0], lambda *a: calls.append(a))
+        _, callback, data = backend.device.scans[0]
+        if terminal == "timeout":
+            source, (seconds, expired) = next(iter(backend.sources.items()))
+            assert seconds == 30
+            del backend.sources[source]
+            expired()
+        elif terminal == "denied":
+            callback(backend.device, RuntimeError("PRIVATE"), data)
+        elif terminal == "false":
+            callback(backend.device, False, data)
+        else:
+            getattr(backend.service, terminal)()
+        callback(backend.device, True, data)
+        assert len(calls) == 1 and calls[0][1]
+        assert "PRIVATE" not in calls[0][1] and "uncertain" not in calls[0][1]
+        assert backend.device.scan_finishes >= 1
+        assert not backend.client.joins and not backend.client.requests
+
+
+class TestJoin:
+    @pytest.mark.parametrize("rsn", [0, 0x188, 0x488, 0x588])
+    def test_default_ssid_completed_selected_bssid_lock_is_preserved(self, backend, rsn):
+        ap = nearby(backend)
+        ap.ssid, ap.rsn = b"NETGEAR", rsn
+        if rsn == 0:
+            ap.flags = 0
+        calls = join(backend, autoconnect=False)
+        partial = backend.client.joins[0][0]
+        assert "bssid" not in partial.settings[WIFI]
+        active, remote = joined(backend, lock_bssid=True)
+        expected = [2, 0, 0, 0, 0, 1]
+        assert remote.settings[WIFI]["bssid"] == expected and not calls
+        remote.unsaved = True
+        connected(backend, active)
+        assert not calls
+        remote.unsaved = False
+        remote.emit("notify::unsaved")
+        assert len(calls) == 1 and calls[0][1] is None
+        assert remote.settings[WIFI]["bssid"] == expected
+        assert remote.settings["connection"]["interface-name"] == backend.device.interface
+        assert remote.settings["connection"]["autoconnect"] is False
+        assert remote.settings["connection"]["permissions"] == [f"user:{GLib.get_user_name()}:"]
+        assert backend.client.joins[0][3].unpack() == {"persist": "disk"}
+        assert not backend.client.requests and not backend.device.scans
+
+    @pytest.mark.parametrize(
+        "bssid",
+        [
+            [2, 0, 0, 0, 0, 99],
+            "02:00:00:00:00:01",
+            None,
+            [],
+            [2, 0, 0, 0, 0],
+            [2, 0, 0, 0, 0, 1, 0],
+            [2, 0, 0, 0, 0, True],
+            [2, 0, 0, 0, 0, -1],
+            [2, 0, 0, 0, 0, 256],
+        ],
+    )
+    def test_foreign_or_malformed_completed_bssid_lock_fails(self, backend, bssid):
+        nearby(backend).ssid = b"NETGEAR"
+        calls = join(backend)
+        active, remote = joined(backend, lock_bssid=True)
+        remote.settings[WIFI]["bssid"] = bssid
+        active.emit("notify::state")
+        assert len(calls) == 1 and "device policy changed" in calls[0][1]
+        assert "uncertain" in calls[0][1]
+        assert len(backend.client.joins) == 1 and not backend.client.requests
+        assert not active.handlers and not remote.handlers
+
+    @pytest.mark.parametrize("missing_bssid", [None, ""])
+    @pytest.mark.parametrize("stage", ["before_join", "lookup", "active"])
+    def test_new_join_never_accepts_placeholder_identity(
+        self, backend, monkeypatch, missing_bssid, stage
+    ):
+        ap = nearby(backend)
+        snapshot = observed(backend)
+        device = snapshot.devices[0]
+        placeholder = AccessPoint("2", ssid=ap.ssid, bssid=missing_bssid)
+        if stage == "before_join":
+            ap.bssid = missing_bssid
+        elif stage == "lookup":
+            monkeypatch.setattr(
+                backend.device, "get_access_point_by_path", lambda _path: placeholder
+            )
+        calls = []
+        backend.service.join(
+            snapshot,
+            device,
+            device.access_points[0],
+            lambda *args: calls.append(args),
+            autoconnect=True,
+        )
+        if stage != "active":
+            assert len(calls) == 1 and "access point" in calls[0][1]
+            assert "uncertain" not in calls[0][1] and not backend.client.joins
+            return
+        active, _remote = joined(backend)
+        backend.device.aps.append(placeholder)
+        backend.device.active_ap = placeholder
+        backend.device.state = DeviceState.ACTIVATED
+        active.state = ActiveState.ACTIVATED
+        active.emit("notify::state")
+        assert not calls
+        backend.device.active_ap = ap
+        backend.device.emit("notify::active-access-point")
+        assert len(calls) == 1 and calls[0][1] is None
+
+    @pytest.mark.parametrize(
+        "kind", ["hidden", "mixed_sae_eap", "enterprise", "owe", "wep", "adhoc"]
+    )
+    def test_unsupported_networks_never_dispatch(self, backend, kind):
+        ap = nearby(backend)
+        if kind == "hidden":
+            ap.ssid = b""
+        elif kind == "mixed_sae_eap":
+            ap.rsn = 0x688
+        elif kind == "enterprise":
+            ap.rsn = 0x288
+        elif kind == "owe":
+            ap.rsn = 0x888
+        elif kind == "wep":
+            ap.rsn = 0
+        else:
+            ap.mode = 1
+        calls = join(backend)
+        assert len(calls) == 1 and calls[0][1]
+        assert not backend.client.joins and not backend.device.scans
+
+    @pytest.mark.parametrize("autoconnect", [True, False])
+    @pytest.mark.parametrize("security", ["open", "wpa2-personal", "wpa3-personal"])
+    def test_private_partial_no_secret_and_explicit_disk(self, backend, autoconnect, security):
+        ap = nearby(backend)
+        if security == "open":
+            ap.flags, ap.rsn = 0, 0
+        elif security == "wpa3-personal":
+            ap.rsn = 0x488
+        calls = join(backend, autoconnect=autoconnect)
+        partial, device, path, options, *_ = backend.client.joins[0]
+        settings = partial.settings
+        assert device is backend.device and path == ap.path
+        assert options.unpack() == {"persist": "disk"}
+        assert settings["connection"]["permissions"] == [f"user:{GLib.get_user_name()}:"]
+        assert settings["connection"]["autoconnect"] is autoconnect
+        assert settings["connection"]["uuid"] != UUID
+        assert settings["connection"]["interface-name"] == backend.device.interface
+        assert settings[WIFI] == {"ssid": list(ap.ssid), "mode": "infrastructure"}
+        if security != "open":
+            sec = settings["802-11-wireless-security"]
+            assert sec["psk-flags"] == 1 and "psk" not in sec
+            assert sec["proto"] == ["rsn"] and sec["pairwise"] == ["ccmp"]
+            assert sec["group"] == ["ccmp"]
+            if security == "wpa3-personal":
+                assert sec["key-mgmt"] == "sae"
+                assert sec["pmf"] == backend.nm.SettingWirelessSecurityPmf.REQUIRED
+            else:
+                assert sec["key-mgmt"] == "wpa-psk" and "pmf" not in sec
+        else:
+            assert "802-11-wireless-security" not in settings
+        active, remote = joined(backend)
+        assert not calls
+        assert remote.settings["connection"]["interface-name"] == backend.device.interface
+        connected(backend, active)
+        assert len(calls) == 1 and calls[0][1] is None
+        assert calls[0][0].devices[0].active_ap_path == ap.path
+        assert not remote.handlers and not ap.handlers
+        assert not backend.device.scans and not backend.client.requests
+
+    @pytest.mark.parametrize("rsn", [0x488, 0x588])
+    @pytest.mark.parametrize("change", ["failed", "pmf", "key_mgmt", "flags"])
+    def test_sae_join_never_downgrades_or_retries(self, backend, rsn, change):
+        ap = nearby(backend)
+        ap.rsn = rsn
+        calls = join(backend)
+        partial = backend.client.joins[0][0]
+        assert partial.settings["802-11-wireless-security"]["key-mgmt"] == "sae"
+        active, remote = joined(backend)
+        assert not calls
+        if change == "failed":
+            active.state, active.reason = ActiveState.DEACTIVATED, 10
+        elif change == "pmf":
+            remote.settings["802-11-wireless-security"]["pmf"] = 2
+        elif change == "key_mgmt":
+            remote.settings["802-11-wireless-security"]["key-mgmt"] = "wpa-psk"
+        else:
+            ap.rsn = 0x188
+        active.emit("notify::state")
+        assert len(calls) == 1 and "uncertain" in calls[0][1]
+        assert len(backend.client.joins) == 1 and not backend.client.requests
+        assert not active.handlers and not remote.handlers and not ap.handlers
+
+    def test_transition_join_completes_as_sae(self, backend):
+        nearby(backend).rsn = 0x588
+        calls = join(backend)
+        active, remote = joined(backend)
+        connected(backend, active)
+        assert len(calls) == 1 and calls[0][1] is None
+        assert remote.settings["802-11-wireless-security"]["key-mgmt"] == "sae"
+
+    @pytest.mark.parametrize("rsn,key_mgmt", [(0x488, "sae"), (0x588, "sae"), (0x588, "wpa-psk")])
+    def test_sae_duplicate_guard_agrees_with_public_matching(self, backend, rsn, key_mgmt):
+        ap = nearby(backend)
+        ap.rsn = rsn
+        matching = Connection(WIFI)
+        matching.settings[WIFI]["ssid"] = list(ap.ssid)
+        matching.settings["802-11-wireless-security"] = {
+            "key-mgmt": key_mgmt,
+            "proto": ["rsn"],
+        }
+        backend.device.connections = [matching]
+        backend.client.connections = [matching]
+        snapshot = observed(backend)
+        device = snapshot.devices[0]
+        assert device.profiles[0].security == (
+            "wpa3-personal" if key_mgmt == "sae" else "wpa2-personal"
+        )
+        assert network.profile_matches_access_point(device.profiles[0], device.access_points[0])
+        calls = []
+        backend.service.join(
+            snapshot,
+            device,
+            device.access_points[0],
+            lambda *a: calls.append(a),
+            autoconnect=True,
+        )
+        assert len(calls) == 1 and "configured profiles" in calls[0][1]
+        assert not backend.client.joins and not backend.client.requests
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "generation",
+            "ssid",
+            "bssid",
+            "security",
+            "path",
+            "mode",
+            "stale",
+            "unknown_seen",
+            "owner",
+            "interface",
+            "gone",
+            "unmanaged",
+            "rfkill",
+            "other_adapter",
+        ],
+    )
+    def test_pre_dispatch_revalidates_exact_selection(self, backend, change):
+        ap = nearby(backend)
+        snapshot = observed(backend)
+        device = snapshot.devices[0]
+        if change == "generation":
+            snapshot = replace(snapshot)
+        elif change == "ssid":
+            ap.ssid = b"changed"
+        elif change == "bssid":
+            ap.bssid = "02:00:00:00:00:02"
+        elif change == "security":
+            ap.rsn = 0x588
+        elif change == "path":
+            ap.path = ROOT + "AccessPoint/99"
+        elif change == "mode":
+            ap.mode = 1
+        elif change == "stale":
+            ap.seen = 879
+        elif change == "unknown_seen":
+            ap.seen = -1
+        elif change == "owner":
+            backend.client.owner = ":1.99"
+        elif change == "interface":
+            backend.device.interface = "wlan99"
+        elif change == "gone":
+            backend.client.devices.clear()
+        elif change == "unmanaged":
+            backend.device.managed = False
+        elif change == "rfkill":
+            backend.client.hardware = False
+        else:
+            backend.device.aps.clear()
+            other = Device(Connection(WIFI))
+            other.path, other.interface, other.kind = ROOT + "Devices/2", "wlan1", 2
+            other.aps = [ap]
+            backend.client.devices.append(other)
+        calls = []
+        backend.service.join(
+            snapshot,
+            device,
+            device.access_points[0],
+            lambda *a: calls.append(a),
+            autoconnect=True,
+        )
+        assert len(calls) == 1 and calls[0][1]
+        assert "uncertain" not in calls[0][1]
+        assert not backend.client.joins
+        assert not backend.client.requests and not backend.device.scans
+
+    def test_advancing_last_seen_and_strength_are_not_identity_changes(self, backend):
+        ap = nearby(backend)
+        snapshot = observed(backend)
+        ap.seen, ap.strength = 1000, 20
+        device = snapshot.devices[0]
+        calls = []
+        backend.service.join(
+            snapshot,
+            device,
+            device.access_points[0],
+            lambda *a: calls.append(a),
+            autoconnect=True,
+        )
+        assert backend.client.joins and not calls
+
+    @pytest.mark.parametrize("appeared", [False, True])
+    def test_existing_profile_guard_uses_actual_ssid_and_security(self, backend, appeared):
+        ap = nearby(backend)
+        matching = Connection(WIFI)
+        matching.settings[WIFI]["ssid"] = list(ap.ssid)
+        matching.settings["802-11-wireless-security"] = {"key-mgmt": "wpa-psk"}
+        if not appeared:
+            backend.client.connections.append(matching)
+        snapshot = observed(backend)
+        if appeared:
+            backend.client.connections.append(matching)
+        calls = []
+        device = snapshot.devices[0]
+        backend.service.join(
+            snapshot,
+            device,
+            device.access_points[0],
+            lambda *a: calls.append(a),
+            autoconnect=True,
+        )
+        assert "configured profiles" in calls[0][1] and not backend.client.joins
+
+    @pytest.mark.parametrize("existing_interface", ["wlan0", "wlan1", None])
+    def test_duplicate_guard_checks_selected_adapter_compatibility(
+        self, backend, existing_interface
+    ):
+        ap = nearby(backend)
+        backend.device.interface = "wlan1"
+        matching = Connection(WIFI)
+        matching.settings[WIFI]["ssid"] = list(ap.ssid)
+        matching.settings["802-11-wireless-security"] = {"key-mgmt": "wpa-psk"}
+        if existing_interface is not None:
+            matching.settings["connection"]["interface-name"] = existing_interface
+        previous = deepcopy(matching.settings)
+        other = Device(matching)
+        other.path, other.interface, other.kind = ROOT + "Devices/2", "wlan0", 2
+        backend.client.devices.append(other)
+        backend.client.connections = [matching]
+        if existing_interface != "wlan0":
+            backend.device.connections = [matching]
+            other.connections = []
+        calls = join(backend)
+        assert backend.device.compatibility_checks == [matching]
+        if existing_interface != "wlan0":
+            assert len(calls) == 1 and "configured profiles" in calls[0][1]
+            assert not backend.client.joins
+        else:
+            assert not calls and len(backend.client.joins) == 1
+            active, remote = joined(backend)
+            assert remote.settings["connection"]["interface-name"] == "wlan1"
+            remote.unsaved = True
+            connected(backend, active)
+            assert not calls
+            remote.unsaved = False
+            remote.emit("notify::unsaved")
+            assert len(calls) == 1 and calls[0][1] is None
+        assert matching.settings == previous
+        assert not backend.client.requests and not backend.device.scans
+
+    @pytest.mark.parametrize("unsupported", ["secondaries", "shared_ip"])
+    def test_compatible_existing_profile_outside_ui_scope_blocks_with_clear_guidance(
+        self, backend, unsupported
+    ):
+        ap = nearby(backend)
+        matching = Connection(WIFI)
+        matching.settings[WIFI]["ssid"] = list(ap.ssid)
+        matching.settings["802-11-wireless-security"] = {"key-mgmt": "wpa-psk"}
+        matching.settings["connection"]["interface-name"] = backend.device.interface
+        if unsupported == "secondaries":
+            matching.settings["connection"]["secondaries"] = [
+                "22222222-2222-4222-8222-222222222222"
+            ]
+        else:
+            matching.settings["ipv4"]["method"] = "shared"
+        previous = deepcopy(matching.settings)
+        backend.device.connections = [matching]
+        backend.client.connections = [matching]
+        calls = join(backend)
+        assert len(calls) == 1 and "outside Attune's supported standalone profiles" in calls[0][1]
+        assert "system network settings" in calls[0][1]
+        assert "use configured profiles" not in calls[0][1]
+        assert backend.device.compatibility_checks == [matching]
+        assert matching.settings == previous
+        assert not backend.client.joins and not backend.client.requests
+
+    @pytest.mark.parametrize(
+        "error_kind", ["incompatible", "invalid", "failed", "other_domain", "unexpected", "false"]
+    )
+    def test_compatibility_only_skips_known_incompatible_error(self, backend, error_kind):
+        ap = nearby(backend)
+        matching = Connection(WIFI)
+        matching.settings[WIFI]["ssid"] = list(ap.ssid)
+        matching.settings["802-11-wireless-security"] = {"key-mgmt": "wpa-psk"}
+        backend.client.connections = [matching]
+        if error_kind == "false":
+            backend.device.compatibility_result = False
+        elif error_kind == "unexpected":
+            backend.device.compatibility_error = RuntimeError("PRIVATE-COMPATIBILITY")
+        else:
+            domain = backend.nm.device_error_quark()
+            code = backend.nm.DeviceError.INCOMPATIBLECONNECTION
+            if error_kind == "invalid":
+                code = backend.nm.DeviceError.INVALIDCONNECTION
+            elif error_kind == "failed":
+                code = backend.nm.DeviceError.FAILED
+            elif error_kind == "other_domain":
+                domain = GLib.quark_from_string("attune-test-unexpected-error")
+            backend.device.compatibility_error = GLib.Error.new_literal(
+                domain, "PRIVATE-COMPATIBILITY", code
+            )
+        calls = join(backend)
+        assert backend.device.compatibility_checks == [matching]
+        if error_kind == "incompatible":
+            assert not calls and len(backend.client.joins) == 1
+            active, _remote = joined(backend)
+            connected(backend, active)
+            assert len(calls) == 1 and calls[0][1] is None
+        else:
+            assert len(calls) == 1 and calls[0][1]
+            assert "PRIVATE" not in calls[0][1] and "uncertain" not in calls[0][1]
+            assert not backend.client.joins
+        assert not backend.client.requests and not backend.device.scans
+
+    def test_display_name_not_duplicate_identity_and_public_matching_helper(self, backend):
+        ap = nearby(backend)
+        unrelated = Connection(WIFI)
+        unrelated.settings["connection"]["id"] = ap.ssid.decode(errors="replace")
+        backend.client.connections.append(unrelated)
+        backend.device.connections.append(unrelated)
+        snapshot = observed(backend)
+        device = snapshot.devices[0]
+        assert not network.profile_matches_access_point(device.profiles[0], device.access_points[0])
+        matching = replace(device.profiles[0], ssid=ap.ssid, security="wpa2-personal")
+        assert network.profile_matches_access_point(matching, device.access_points[0])
+        calls = []
+        backend.service.join(
+            snapshot,
+            device,
+            device.access_points[0],
+            lambda *a: calls.append(a),
+            autoconnect=False,
+        )
+        assert not calls and len(backend.client.joins) == 1
+
+    @pytest.mark.parametrize("terminal", ["cancel", "close", "timeout", "agent_cancel"])
+    def test_stop_waiting_and_late_finish_are_uncertain_without_retry(self, backend, terminal):
+        nearby(backend)
+        calls = join(backend)
+        *_, callback, data = backend.client.joins[0]
+        if terminal == "timeout":
+            source, (_, expired) = next(iter(backend.sources.items()))
+            del backend.sources[source]
+            expired()
+        elif terminal == "agent_cancel":
+            callback(backend.client, RuntimeError("PRIVATE-CREDENTIAL"), data)
+        else:
+            getattr(backend.service, terminal)()
+        callback(backend.client, (Active(backend.device, backend.connection), None), data)
+        assert len(calls) == 1 and "uncertain" in calls[0][1]
+        assert "already be saved" in calls[0][1] and "may continue" in calls[0][1]
+        assert "PRIVATE" not in calls[0][1] and len(backend.client.joins) == 1
+        assert backend.client.join_finishes >= 1 and not backend.device.handlers
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "uuid",
+            "ssid",
+            "permissions",
+            "security",
+            "autoconnect",
+            "ap",
+            "owner",
+            "association",
+            "deactivated",
+            "device_failed",
+            "ineligible",
+            "interface",
+            "missing_interface",
+            "mac",
+            "bssid",
+            "hidden",
+        ],
+    )
+    def test_started_then_failure_or_post_mismatch(self, backend, change):
+        ap = nearby(backend)
+        calls = join(backend)
+        active, remote = joined(backend)
+        assert not calls
+        if change == "uuid":
+            remote.settings["connection"]["uuid"] = UUID
+        elif change == "ssid":
+            remote.settings[WIFI]["ssid"] = list(b"wrong")
+        elif change == "permissions":
+            remote.settings["connection"]["permissions"] = []
+        elif change == "security":
+            remote.settings["802-11-wireless-security"]["proto"] = ["wpa"]
+        elif change == "autoconnect":
+            remote.settings["connection"]["autoconnect"] = False
+        elif change == "ap":
+            backend.device.active_ap = AccessPoint("2", ap.ssid, "02:00:00:00:00:02")
+            active.state = ActiveState.ACTIVATED
+            backend.device.state = DeviceState.ACTIVATED
+        elif change == "owner":
+            backend.client.owner = ":1.99"
+        elif change == "association":
+            active.devices.clear()
+        elif change == "deactivated":
+            active.state, active.reason = ActiveState.DEACTIVATED, 10
+        elif change == "device_failed":
+            backend.device.state = DeviceState.FAILED
+        elif change == "interface":
+            remote.settings["connection"]["interface-name"] = "wlan99"
+        elif change == "missing_interface":
+            del remote.settings["connection"]["interface-name"]
+        elif change == "mac":
+            remote.settings[WIFI]["mac-address"] = [2, 0, 0, 0, 0, 99]
+        elif change == "bssid":
+            remote.settings[WIFI]["bssid"] = [2, 0, 0, 0, 0, 99]
+        elif change == "hidden":
+            remote.settings[WIFI]["hidden"] = True
+        else:
+            remote.settings["ipv4"]["method"] = "shared"
+        active.emit("notify::state")
+        assert len(calls) == 1 and "uncertain" in calls[0][1]
+        assert not active.handlers and not remote.handlers and not ap.handlers
+
+    def test_wait_for_remote_cache_publication_then_verify(self, backend):
+        nearby(backend)
+        calls = join(backend)
+        active, remote = joined(backend, publish=False)
+        connected(backend, active)
+        assert not calls
+        backend.client.connections.append(remote)
+        backend.device.connections.append(remote)
+        backend.client.emit("connection-added")
+        assert len(calls) == 1 and calls[0][1] is None
+
+    def test_serialization_omits_default_true_autoconnect(self, backend):
+        nearby(backend)
+        calls = join(backend)
+        active, remote = joined(backend)
+        del remote.settings["connection"]["autoconnect"]
+        connected(backend, active)
+        assert len(calls) == 1 and calls[0][1] is None
+
+    @pytest.mark.parametrize("unsaved,flags", [(True, 0), (False, 1), (False, 4)])
+    def test_activated_without_disk_persistence_is_not_success(self, backend, unsaved, flags):
+        nearby(backend)
+        calls = join(backend)
+        active, remote = joined(backend)
+        remote.unsaved, remote.flags = unsaved, flags
+        connected(backend, active)
+        assert not calls
+        remote.unsaved, remote.flags = False, 0
+        remote.emit("notify::unsaved")
+        assert len(calls) == 1 and calls[0][1] is None
+
+    def test_optional_real_compatibility_raises_known_error_without_client(self):
+        nm = network.NM
+        if nm is None:
+            pytest.skip("Optional libnm GI namespace is unavailable")
+        variant = GLib.Variant(
+            "a{sa{sv}}",
+            {
+                "connection": {
+                    "id": GLib.Variant("s", "Offline interface compatibility"),
+                    "uuid": GLib.Variant("s", UUID),
+                    "type": GLib.Variant("s", WIFI),
+                    "interface-name": GLib.Variant("s", "offline0"),
+                },
+                WIFI: {
+                    "ssid": GLib.Variant("ay", b"offline"),
+                    "mode": GLib.Variant("s", "infrastructure"),
+                },
+            },
+        )
+        connection = nm.SimpleConnection.new_from_dbus(variant)
+        assert connection.verify()
+        # This unattached local GObject has no client, bus or host-device state.
+        device = nm.DeviceWifi()
+        with pytest.raises(GLib.Error) as caught:
+            device.connection_compatible(connection)
+        assert caught.value.matches(nm.device_error_quark(), nm.DeviceError.INCOMPATIBLECONNECTION)
+
+    def test_optional_real_completed_bssid_serializes_as_ay(self):
+        nm = network.NM
+        if nm is None:
+            pytest.skip("Optional libnm GI namespace is unavailable")
+        expected = [2, 0, 0, 0, 0, 1]
+        variant = GLib.Variant(
+            "a{sa{sv}}",
+            {
+                "connection": {
+                    "id": GLib.Variant("s", "Offline completed profile"),
+                    "uuid": GLib.Variant("s", UUID),
+                    "type": GLib.Variant("s", WIFI),
+                    "interface-name": GLib.Variant("s", "offline0"),
+                    "permissions": GLib.Variant("as", [f"user:{GLib.get_user_name()}:"]),
+                    "autoconnect": GLib.Variant("b", False),
+                },
+                WIFI: {
+                    "ssid": GLib.Variant("ay", b"NETGEAR"),
+                    "mode": GLib.Variant("s", "infrastructure"),
+                    "bssid": GLib.Variant("ay", expected),
+                },
+            },
+        )
+        connection = nm.SimpleConnection.new_from_dbus(variant)
+        assert connection.verify()
+        serialized = connection.to_dbus(nm.ConnectionSerializationFlags.WITH_NON_SECRET)
+        group = serialized.lookup_value(WIFI, None)
+        if group is None:
+            pytest.fail("Local serialized connection lost the wireless setting")
+        bssid = group.lookup_value("bssid", None)
+        if bssid is None:
+            pytest.fail("Local serialized connection lost its selected BSSID binding")
+        assert bssid.get_type_string() == "ay" and bssid.unpack() == expected
+        assert serialized.unpack()[WIFI]["bssid"] == expected
+        assert connection.get_setting_wireless().get_bssid() == "02:00:00:00:00:01"
+
+    @pytest.mark.parametrize("key_mgmt", ["wpa-psk", "sae"])
+    def test_optional_real_simple_connection_partial_profile(self, key_mgmt):
+        nm = network.NM
+        if nm is None:
+            pytest.skip("Optional libnm GI namespace is unavailable")
+        variant = GLib.Variant(
+            "a{sa{sv}}",
+            {
+                "connection": {
+                    "id": GLib.Variant("s", "Offline new profile"),
+                    "uuid": GLib.Variant("s", UUID),
+                    "type": GLib.Variant("s", WIFI),
+                    "interface-name": GLib.Variant("s", "offline0"),
+                    "permissions": GLib.Variant("as", [f"user:{GLib.get_user_name()}:"]),
+                    "autoconnect": GLib.Variant("b", False),
+                },
+                WIFI: {
+                    "ssid": GLib.Variant("ay", b"raw\xff"),
+                    "mode": GLib.Variant("s", "infrastructure"),
+                },
+                "802-11-wireless-security": {
+                    "key-mgmt": GLib.Variant("s", key_mgmt),
+                    "proto": GLib.Variant("as", ["rsn"]),
+                    "pairwise": GLib.Variant("as", ["ccmp"]),
+                    "group": GLib.Variant("as", ["ccmp"]),
+                    "pmf": GLib.Variant("i", int(nm.SettingWirelessSecurityPmf.REQUIRED)),
+                    "psk-flags": GLib.Variant("u", int(nm.SettingSecretFlags.AGENT_OWNED)),
+                },
+            },
+        )
+        partial = nm.SimpleConnection.new_from_dbus(variant)
+        assert partial.verify()
+        settings = partial.to_dbus(nm.ConnectionSerializationFlags.WITH_NON_SECRET).unpack()
+        assert settings[WIFI]["ssid"] == list(b"raw\xff")
+        assert settings["connection"]["autoconnect"] is False
+        assert settings["connection"]["permissions"] == [f"user:{GLib.get_user_name()}:"]
+        assert settings["connection"]["interface-name"] == "offline0"
+        assert "psk" not in settings["802-11-wireless-security"]
+        assert settings["802-11-wireless-security"]["key-mgmt"] == key_mgmt
+        assert settings["802-11-wireless-security"]["pmf"] == int(
+            nm.SettingWirelessSecurityPmf.REQUIRED
+        )
+        assert settings["802-11-wireless-security"]["psk-flags"] == int(
+            nm.SettingSecretFlags.AGENT_OWNED
+        )

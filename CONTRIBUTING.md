@@ -163,9 +163,19 @@ Things to avoid:
   standalone Ethernet/infrastructure Wi-Fi profiles, without an extra Attune
   password-verification step. Normal system authorization/desktop secret-agent
   behavior is retained, not bypassed or guaranteed prompt-free. Use one optional
-  libnm backend, asynchronous initialization/activation and no automatic service
-  start, scan, profile creation/update/deletion, autoconnect edits, Disconnect,
-  VPN/hotspot, radio/global switches, credentials or external terminal handoffs.
+  libnm backend and asynchronous initialization/activation. The user then selected
+  nearby Wi-Fi discovery and new open/WPA2-Personal/WPA3-Personal joins. Only explicit
+  Scan requests radio discovery; acknowledgment is not completed-scan evidence.
+  Only Connect and save may create a new user-restricted NetworkManager disk profile
+  for the selected interface, with a disclosed autoconnect choice. Accept verified
+  normal NM completion binding to that interface and optionally the selected AP,
+  never a foreign interface/AP. Existing profiles must not be overwritten or edited.
+  No GetSecrets, Attune credential form/store/secret agent or authentication bypass.
+  WPA3/transition joins use SAE and required PMF, with no fallback to WPA2 on failure.
+  Recognize BSSID-less synthetic APs without breaking configured hidden-profile
+  activation; they are not new-join candidates. No scan on build/entry/Refresh,
+  automatic service/radio start, profile update/deletion, autoconnect edits to
+  existing profiles, Disconnect, VPN/hotspot, probes or terminal handoffs.
   Bind explicit Connect to the current daemon/device/profile settings identity;
   activation-started is not connected. Verify terminal state and handle uncertain
   outcomes without retry/rollback. Keep this live utility outside compositor
@@ -546,8 +556,8 @@ Things to avoid:
   `blueman-manager` launch. Keep it independent of Input drafts, Pending Changes,
   writer locks and editor uncertainty. No automatic launches, package installation,
   service control, discovery, pairing or native/embedded Bluetooth UI in Attune.
-  Native Network is limited to the separately selected slice above. Other system
-  settings, new Wi-Fi/profile setup and printing remain out of scope.
+  Native Network and supported new Wi-Fi joins are limited to the selected slice
+  above. Other system settings, advanced network setup and printing remain out of scope.
 
 ## The `hyprland-*` library stack
 

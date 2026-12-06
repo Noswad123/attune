@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Nearby Wi-Fi and new connections
+
+- Add explicit per-adapter **Scan**, cached nearby-network signal/security/state,
+  and **Connect and save** for open, WPA2-Personal and WPA3-Personal networks.
+  Save new user-restricted profiles through NetworkManager, with a disclosed
+  autoconnect checkbox and normal interface/selected-AP completion policies.
+  Keep Refresh cache-only and configured-profile Connect separate. Existing desktop
+  agents handle credentials; Attune adds no password store or verification layer.
+  Track actual scan completion and connected/saved state, with local-only
+  **Stop waiting**, clear uncertainty, and no automatic retries/deletion/downgrades.
+  Preserve configured hidden-profile activation through synthetic AP observations.
+  New hidden/enterprise/WEP/OWE setup, profile editing and service/radio controls
+  remain outside scope. Live device/agent behavior is not yet verified.
+
 ### Current-output volume and mute
 
 - Extend **Devices -> Audio** with a 0–100% slider and explicit **Apply volume**,

@@ -5,6 +5,7 @@ import os
 import weakref
 from dataclasses import replace
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from gi.repository import Adw, Gtk
@@ -44,6 +45,37 @@ CONNECTED = replace(
     devices=(replace(DEVICE, active_uuid=SECOND.uuid),),
     observed_at="verified observation",
 )
+AP = network.NetworkAccessPoint(
+    path="/org/freedesktop/NetworkManager/AccessPoint/1",
+    bssid="00:11:22:33:44:55",
+    ssid=b"Nearby <b>Wi-Fi</b> & text",
+    strength=73,
+    security="wpa2-personal",
+    flags=1,
+    wpa_flags=0,
+    rsn_flags=0x188,
+    mode=2,
+    last_seen=100,
+    device_path=DEVICE.path,
+    interface=DEVICE.interface,
+    owner=SNAPSHOT.owner,
+    fresh=True,
+)
+NEARBY_DEVICE = replace(DEVICE, access_points=(AP,), last_scan=1000)
+NEARBY = replace(SNAPSHOT, devices=(NEARBY_DEVICE,))
+JOINED_PROFILE = replace(SECOND, ssid=AP.ssid, security=AP.security)
+JOINED = replace(
+    NEARBY,
+    devices=(
+        replace(
+            NEARBY_DEVICE,
+            active_uuid=JOINED_PROFILE.uuid,
+            active_ap_path=AP.path,
+            profiles=(FIRST, JOINED_PROFILE),
+        ),
+    ),
+    observed_at="connected and saved observation",
+)
 
 
 class FakeService:
@@ -51,6 +83,9 @@ class FakeService:
         self.callbacks = []
         self.refresh = Mock(side_effect=self._request)
         self.activate = Mock(side_effect=lambda _s, _d, _p, cb: self._request(cb))
+        self.scan = Mock(side_effect=lambda _s, _d, cb: self._request(cb))
+        self.join = Mock(side_effect=lambda _s, _d, _a, cb, **_kw: self._request(cb))
+        self.cancel = Mock(side_effect=self._cancel)
         self.close = Mock(side_effect=self._close)
         self.immediate = False
         self.result = SNAPSHOT
@@ -68,6 +103,10 @@ class FakeService:
     def _close(self):
         for callback in self.callbacks:
             callback(None, "Local tracking cancelled.")
+
+    def _cancel(self):
+        if self.callbacks:
+            self.callbacks.pop(0)(None, "Stopped waiting locally; profile may already be saved.")
 
     def finish(self, result=SNAPSHOT, error=None):
         callback = self.callbacks.pop(0)
@@ -106,6 +145,9 @@ class TestNetworkPage:
         factory.assert_called_once_with()
         services[0].refresh.assert_not_called()
         services[0].activate.assert_not_called()
+        services[0].scan.assert_not_called()
+        services[0].join.assert_not_called()
+        services[0].cancel.assert_not_called()
         services[0].close.assert_not_called()
         assert "Not observed" in page._status.get_label()
         assert not page._buttons
@@ -133,8 +175,18 @@ class TestNetworkPage:
         assert "may prompt after Connect" in warnings[0]
         assert "no password or confirmation step" in warnings[0]
         assert "Pending Changes, Save or Undo" in warnings[0]
+        assert "persistent profile private to your user" in warnings[0]
+        assert "saved for the selected interface" in warnings[0]
+        assert (
+            "NetworkManager may also restrict the saved profile to the selected access point"
+            in warnings[0]
+        )
+        assert "Only Open, WPA2 Personal and WPA3 Personal" in warnings[0]
+        assert "without fallback to WPA2" in warnings[0]
+        assert "No credentials are collected or stored by Attune" in warnings[0]
         assert "not guarantee saved on disk" in page._devices.get_description()
-        assert set(buttons) <= {"Refresh", "Connect"}
+        assert "Cached observations, not a live scan" in page._nearby.get_description()
+        assert set(buttons) == {"Refresh", "Connect", "Scan", "Stop waiting"}
 
     def test_literal_device_and_disambiguated_profiles(self, built):
         page, _, services, _ = built
@@ -156,6 +208,38 @@ class TestNetworkPage:
         assert "Connected" in first_row.get_subtitle()
         assert not page._buttons[0].get_sensitive()
         page._buttons[0].emit("clicked")
+        services[0].activate.assert_not_called()
+
+    @pytest.mark.parametrize("name", ["<b>literal</b>", "Name<b>literal</b> & text", "<invalid>&"])
+    def test_dynamic_rows_render_literal_internal_labels_without_markup_warnings(
+        self, built, capfd, name
+    ):
+        page, _, services, _ = built
+        profile = replace(FIRST, name=name)
+        ap = replace(AP, ssid=name.encode())
+        device = replace(NEARBY_DEVICE, profiles=(profile, SECOND), access_points=(ap,))
+        load(built, replace(NEARBY, devices=(device,)))
+        page._render()
+
+        def label_texts(widget):
+            texts = [widget.get_text()] if isinstance(widget, Gtk.Label) else []
+            child = widget.get_first_child()
+            while child is not None:
+                texts.extend(label_texts(child))
+                child = child.get_next_sibling()
+            return texts
+
+        for row in (*page._rows, *page._nearby_rows):
+            texts = label_texts(row)
+            assert row.get_title() in texts
+            assert row.get_subtitle() in texts
+        assert page._rows[0].get_title() == DEVICE.interface
+        assert page._rows[1].get_title() == name
+        assert page._nearby_rows[2].get_title() == name
+        captured = capfd.readouterr()
+        assert "Failed to set text" not in captured.out + captured.err
+        services[0].scan.assert_not_called()
+        services[0].join.assert_not_called()
         services[0].activate.assert_not_called()
 
     def test_only_explicit_connect_no_dialog_and_exact_identity(self, built, monkeypatch):
@@ -518,11 +602,14 @@ class TestNetworkPage:
 
     def test_application_window_removal_closes_and_retires_callbacks(self, built):
         page, view, services, _ = built
-        app = Gtk.Application(application_id="org.attune.NetworkPageTest")
-        app.register(None)
-        window = Gtk.ApplicationWindow(application=app)
-        other = Gtk.ApplicationWindow(application=app)
+        app = Gtk.Application(application_id=f"org.attune.NetworkPageTest.t{uuid4().hex}")
+        windows: list[Gtk.ApplicationWindow] = []
         try:
+            app.register(None)
+            window = Gtk.ApplicationWindow(application=app)
+            windows.append(window)
+            other = Gtk.ApplicationWindow(application=app)
+            windows.append(other)
             window.set_child(view)
             page.bind_lifecycle(window)
             page.ensure_loaded()
@@ -538,5 +625,585 @@ class TestNetworkPage:
             callback(SNAPSHOT, None)
             assert page._snapshot is None
         finally:
-            other.destroy()
-            window.destroy()
+            for owned_window in windows:
+                owned_window.set_child(None)
+                if owned_window in app.get_windows():
+                    app.remove_window(owned_window)
+                owned_window.destroy()
+            app.quit()
+
+
+class TestNearbyNetworks:
+    def test_observation_and_programmatic_widgets_never_scan_or_write(self, built):
+        page, _, services, _ = built
+        service = services[0]
+        load(built, NEARBY)
+        assert page._autoconnect_checks[0].get_active()
+        page._autoconnect_checks[0].set_active(False)
+        for row in page._nearby_rows:
+            assert not row.get_use_markup()
+            assert row.get_activatable_widget() is None
+            row.emit("activated")
+            row.grab_focus()
+        page._render()
+        page.build(Adw.HeaderBar())
+        page._refresh_button.emit("clicked")
+        service.finish(NEARBY)
+        page.ensure_loaded()
+        service.finish(NEARBY)
+        assert service.refresh.call_count == 3
+        service.scan.assert_not_called()
+        service.join.assert_not_called()
+        service.activate.assert_not_called()
+        assert not page._autoconnect_checks[0].get_active()
+
+    @pytest.mark.parametrize(
+        "ssid, display",
+        [
+            (b"<b>A&B</b>", "<b>A&B</b>"),
+            (b"binary\xff\xfe", r"binary\xff\xfe"),
+            (b"nul\x00line\n\t\r\x1b\x7f", r"nul\x00line\n\t\r\x1b\x7f"),
+            ("caf\u00e9\u0085\u202e".encode(), "caf\u00e9" + r"\x85\u202e"),
+        ],
+    )
+    def test_ssid_is_safe_literal_display_but_join_uses_original_bytes(self, built, ssid, display):
+        page, _, services, _ = built
+        ap = replace(AP, ssid=ssid)
+        device = replace(NEARBY_DEVICE, access_points=(ap,))
+        snapshot = replace(NEARBY, devices=(device,))
+        load(built, snapshot)
+        row = page._nearby_rows[2]
+        assert row.get_title() == display
+        assert not row.get_use_markup()
+        for value in (ap.interface, ap.bssid, ap.security, "73%", "Cached"):
+            assert value in row.get_subtitle()
+        assert page._join_buttons[0].get_tooltip_text() == (
+            f"Connect to {ap.bssid} and save a private user profile for selected "
+            f"interface {device.interface}. NetworkManager may also restrict the saved profile "
+            "to the selected access point."
+        )
+        assert (
+            f"Save a private user profile for selected interface {device.interface}."
+            in page._nearby_rows[1].get_subtitle()
+        )
+        page._join_buttons[0].emit("clicked")
+        args = services[0].join.call_args.args
+        assert args[0] is snapshot
+        assert args[1] is device
+        assert args[2] is ap
+        assert args[2].ssid is ssid
+
+    @pytest.mark.parametrize(
+        "changes, device_changes, reason, enabled",
+        [
+            ({"security": "open"}, {}, "Available", True),
+            ({}, {}, "Available", True),
+            ({"security": "wpa3-personal", "rsn_flags": 0x488}, {}, "Available", True),
+            ({"security": "wpa3-personal", "rsn_flags": 0x588}, {}, "Available", True),
+            ({"security": "unsupported", "rsn_flags": 0x288}, {}, "Unsupported security", False),
+            ({"security": "unsupported", "rsn_flags": 0x888}, {}, "Unsupported security", False),
+            ({"security": "unknown"}, {}, "Unsupported security", False),
+            ({"ssid": b"", "security": "hidden-unsupported"}, {}, "Hidden SSID", False),
+            ({"ssid": b"\0", "security": "hidden-unsupported"}, {}, "Hidden SSID", False),
+            ({"fresh": False}, {}, "Stale access point", False),
+            ({}, {"active_ap_path": AP.path}, "Connected: current access point", False),
+            ({}, {"profiles": (JOINED_PROFILE,)}, "Use configured profiles above", False),
+            ({}, {"available": False}, "Device unavailable", False),
+        ],
+    )
+    def test_supported_and_blocked_access_points_remain_visible(
+        self, built, changes, device_changes, reason, enabled
+    ):
+        page, _, services, _ = built
+        ap = replace(AP, **changes)
+        device = replace(NEARBY_DEVICE, access_points=(ap,), **device_changes)
+        load(built, replace(NEARBY, devices=(device,)))
+        assert reason in page._nearby_rows[2].get_subtitle()
+        assert page._join_buttons[0].get_sensitive() is enabled
+        if not enabled:
+            page._join_buttons[0].emit("clicked")
+            services[0].join.assert_not_called()
+
+    @pytest.mark.parametrize("state", ["need-auth", "prepare", "disconnected", "activated"])
+    def test_current_ap_only_claims_connected_when_device_is_activated(self, built, state):
+        page, _, services, _ = built
+        device = replace(NEARBY_DEVICE, active_ap_path=AP.path, state=state)
+        load(built, replace(NEARBY, devices=(device,)))
+        subtitle = page._nearby_rows[2].get_subtitle()
+        tooltip = page._join_buttons[0].get_tooltip_text()
+        if state == "activated":
+            assert "Connected: current access point" in subtitle
+            assert "Connected: current access point" in tooltip
+        else:
+            assert "Connected" not in subtitle
+            assert "Connected" not in tooltip
+            assert f"Current access point; device state: {state}" in subtitle
+            assert "Connection not verified; no new join" in subtitle
+            assert "Connection not verified; no new join" in tooltip
+        assert not page._join_buttons[0].get_sensitive()
+        page._join_buttons[0].emit("clicked")
+        services[0].join.assert_not_called()
+        services[0].activate.assert_not_called()
+        services[0].scan.assert_not_called()
+
+    @pytest.mark.parametrize("last_scan", [-1, 0, 1000])
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_cache_header_is_readable_and_empty_cache_has_no_synthetic_ap(
+        self, built, last_scan, empty
+    ):
+        page, _, services, _ = built
+        device = replace(
+            NEARBY_DEVICE,
+            last_scan=last_scan,
+            access_points=() if empty else (AP,),
+            active_ap_path=AP.path,
+        )
+        snapshot = replace(NEARBY, devices=(device,))
+        load(built, snapshot)
+        subtitle = page._nearby_rows[0].get_subtitle()
+        assert (
+            "No completed scan reported"
+            if last_scan < 0
+            else "Cached results from a completed scan"
+        ) in subtitle
+        assert "Last scan marker" not in subtitle
+        assert str(last_scan) not in subtitle
+        assert AP.path not in subtitle
+        assert "Current access point:" not in subtitle
+        if empty:
+            assert "No nearby networks in cache; use Scan" in subtitle
+        else:
+            assert "No nearby networks in cache" not in subtitle
+        assert len(page._join_buttons) == (0 if empty else 1)
+        assert len(page._nearby_rows) == (2 if empty else 3)
+        assert page._snapshot is snapshot
+        assert device.last_scan == last_scan
+        services[0].scan.assert_not_called()
+        services[0].join.assert_not_called()
+        services[0].activate.assert_not_called()
+
+    def test_unsupported_new_join_does_not_block_configured_profile(self, built):
+        page, _, services, _ = built
+        ap = replace(AP, security="unsupported", rsn_flags=0x288)
+        profile = replace(SECOND, ssid=ap.ssid, security=ap.security)
+        device = replace(NEARBY_DEVICE, profiles=(FIRST, profile), access_points=(ap,))
+        load(built, replace(NEARBY, devices=(device,)))
+        assert "Unsupported security" in page._nearby_rows[2].get_subtitle()
+        assert not page._join_buttons[0].get_sensitive()
+        assert page._buttons[1].get_sensitive()
+        page._buttons[1].emit("clicked")
+        assert services[0].activate.call_args.args[2] is profile
+        services[0].join.assert_not_called()
+
+    def test_matching_uses_raw_ssid_and_security_not_display_or_profile_name(self, built):
+        page = built[0]
+        profile = replace(SECOND, name=AP.ssid.decode(), ssid=AP.ssid, security="open")
+        load(built, replace(NEARBY, devices=(replace(NEARBY_DEVICE, profiles=(profile,)),)))
+        assert page._join_buttons[0].get_sensitive()
+
+    @pytest.mark.parametrize("rsn_flags", [0x488, 0x588], ids=["sae", "psk-sae-transition"])
+    def test_wpa3_join_forwards_exact_ap_without_security_overrides(self, built, rsn_flags):
+        page, _, services, _ = built
+        service = services[0]
+        ap = replace(AP, security="wpa3-personal", rsn_flags=rsn_flags)
+        device = replace(NEARBY_DEVICE, access_points=(ap,))
+        snapshot = replace(NEARBY, devices=(device,))
+        load(built, snapshot)
+        assert "Security: wpa3-personal" in page._nearby_rows[2].get_subtitle()
+        assert page._join_buttons[0].get_sensitive()
+        page._autoconnect_checks[0].set_active(False)
+        service.join.assert_not_called()
+        page._join_buttons[0].emit("clicked")
+        service.join.assert_called_once()
+        args = service.join.call_args.args
+        assert len(args) == 4
+        assert args[0] is snapshot
+        assert args[1] is device
+        assert args[2] is ap
+        assert callable(args[3])
+        assert args[2].security == "wpa3-personal"
+        assert args[2].rsn_flags == rsn_flags
+        assert service.join.call_args.kwargs == {"autoconnect": False}
+        service.activate.assert_not_called()
+        service.scan.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "rsn_flags, profile_security, blocked",
+        [
+            (0x488, "wpa3-personal", True),
+            (0x588, "wpa3-personal", True),
+            (0x588, "wpa2-personal", True),
+            (0x488, "wpa2-personal", False),
+            (0x588, "unsupported", False),
+            (0x588, "", False),
+        ],
+    )
+    def test_wpa3_configured_matching_uses_shared_helper_without_silent_activation(
+        self, built, rsn_flags, profile_security, blocked
+    ):
+        page, _, services, _ = built
+        ap = replace(AP, security="wpa3-personal", rsn_flags=rsn_flags)
+        profile = replace(SECOND, ssid=ap.ssid, security=profile_security)
+        device = replace(NEARBY_DEVICE, access_points=(ap,), profiles=(FIRST, profile))
+        load(built, replace(NEARBY, devices=(device,)))
+        assert page._join_buttons[0].get_sensitive() is not blocked
+        assert page._buttons[1].get_sensitive()
+        if blocked:
+            assert "Use configured profiles above" in page._nearby_rows[2].get_subtitle()
+            page._join_buttons[0].emit("clicked")
+        services[0].join.assert_not_called()
+        services[0].activate.assert_not_called()
+
+    @pytest.mark.parametrize("rsn_flags", [0x488, 0x588])
+    def test_stale_wpa3_ap_still_blocks_new_join(self, built, rsn_flags):
+        page, _, services, _ = built
+        ap = replace(AP, security="wpa3-personal", rsn_flags=rsn_flags, fresh=False)
+        device = replace(NEARBY_DEVICE, access_points=(ap,))
+        load(built, replace(NEARBY, devices=(device,)))
+        assert "Stale access point" in page._nearby_rows[2].get_subtitle()
+        assert not page._join_buttons[0].get_sensitive()
+        page._join_buttons[0].emit("clicked")
+        services[0].join.assert_not_called()
+
+    @pytest.mark.parametrize("selection", [0, 1, 2])
+    def test_identical_ssids_and_bssids_on_multiple_adapters_keep_exact_identity(
+        self, built, selection
+    ):
+        page, _, services, _ = built
+        second_ap = replace(AP, path=AP.path + "2", bssid="00:11:22:33:44:66")
+        first = replace(NEARBY_DEVICE, access_points=(AP, second_ap))
+        other = replace(NEARBY_DEVICE, path=DEVICE.path + "2", interface="wlan1")
+        other_ap = replace(AP, device_path=other.path, interface=other.interface)
+        other = replace(other, access_points=(other_ap,))
+        snapshot = replace(NEARBY, devices=(first, other))
+        load(built, snapshot)
+        assert len(page._join_buttons) == 3
+        assert [page._nearby_rows[i].get_title() for i in (2, 3, 6)] == [AP.ssid.decode()] * 3
+        for index, ap in zip((2, 3, 6), (AP, second_ap, other_ap), strict=True):
+            assert ap.bssid in page._nearby_rows[index].get_subtitle()
+            assert ap.interface in page._nearby_rows[index].get_subtitle()
+        page._autoconnect_checks[0].set_active(False)
+        page._join_buttons[selection].emit("clicked")
+        args = services[0].join.call_args.args
+        assert args[0] is snapshot
+        assert args[1] is (first if selection < 2 else other)
+        assert args[2] is (AP, second_ap, other_ap)[selection]
+        assert services[0].join.call_args.kwargs == {"autoconnect": selection == 2}
+
+    def test_ethernet_has_no_wifi_controls(self, built):
+        page, _, services, _ = built
+        wired = replace(DEVICE, kind="802-3-ethernet", interface="eth0")
+        assert wired.access_points == ()
+        assert wired.last_scan == -1
+        assert wired.active_ap_path is None
+        load(built, replace(SNAPSHOT, devices=(wired,)))
+        assert not page._nearby_rows
+        assert not page._scan_buttons
+        assert not page._join_buttons
+        assert not page._autoconnect_checks
+        page._buttons[1].emit("clicked")
+        services[0].activate.assert_called_once()
+
+    def test_false_autoconnect_survives_scan_refresh_rebuild_and_only_reaches_join(self, built):
+        page, _, services, _ = built
+        service = services[0]
+        load(built, NEARBY)
+        page._autoconnect_checks[0].set_active(False)
+        for _ in range(2):
+            page._scan_buttons[0].emit("clicked")
+            assert service.scan.call_args.args[:2] == (NEARBY, NEARBY_DEVICE)
+            assert service.scan.call_args.kwargs == {}
+            service.finish(NEARBY)
+            assert "Scan finished. No connection requested" in page._status.get_label()
+            assert "Connect verified" not in page._status.get_label()
+            assert not page._autoconnect_checks[0].get_active()
+        page.refresh()
+        service.finish(replace(NEARBY, observed_at="new observation"))
+        page.build(Adw.HeaderBar())
+        assert not page._autoconnect_checks[0].get_active()
+        service.join.assert_not_called()
+        service.activate.assert_not_called()
+        page._join_buttons[0].emit("clicked")
+        assert service.join.call_args.kwargs == {"autoconnect": False}
+        assert "Waiting for verified connection and saved profile" in page._status.get_label()
+        service.finish(JOINED)
+        assert "Connected and saved. Verified by NetworkManager" in page._status.get_label()
+        assert not page._join_buttons[0].get_sensitive()
+        assert "Connected: current access point" in page._nearby_rows[2].get_subtitle()
+
+    @pytest.mark.parametrize("change", ["owner", "device", "removed"])
+    def test_staging_is_pruned_when_identity_retires(self, built, change):
+        page, _, services, _ = built
+        load(built, NEARBY)
+        page._autoconnect_checks[0].set_active(False)
+        old_key = (NEARBY.owner, NEARBY_DEVICE.path, NEARBY_DEVICE.interface)
+        new = (
+            replace(NEARBY, owner=":1.99")
+            if change == "owner"
+            else replace(NEARBY, devices=(replace(NEARBY_DEVICE, path=DEVICE.path + "2"),))
+            if change == "device"
+            else replace(NEARBY, devices=())
+        )
+        page.refresh()
+        services[0].finish(new)
+        assert old_key not in page._autoconnect
+        if page._autoconnect_checks:
+            assert page._autoconnect_checks[0].get_active()
+
+    @pytest.mark.parametrize("action", ["scan", "join"])
+    @pytest.mark.parametrize("immediate", [False, True])
+    def test_busy_before_dispatch_no_dialog_single_operation(
+        self, built, monkeypatch, action, immediate
+    ):
+        page, _, services, _ = built
+        service = services[0]
+        load(built, NEARBY)
+        dialog = Mock(side_effect=AssertionError("No password or confirmation form"))
+        for cls, name in (
+            (Adw, "AlertDialog"),
+            (Adw, "MessageDialog"),
+            (Gtk, "Dialog"),
+            (Gtk, "PasswordEntry"),
+        ):
+            monkeypatch.setattr(cls, name, dialog)
+        service.immediate = immediate
+        service.result = NEARBY if action == "scan" else JOINED
+
+        def busy():
+            assert page._loading
+            assert page._operation is not None
+            assert not page._refresh_button.get_sensitive()
+            assert page._stop_button.get_sensitive()
+            assert all(
+                not w.get_sensitive()
+                for w in (
+                    *page._buttons,
+                    *page._scan_buttons,
+                    *page._join_buttons,
+                    *page._autoconnect_checks,
+                )
+            )
+
+        service.on_request = busy
+        button = (page._scan_buttons if action == "scan" else page._join_buttons)[0]
+        button.emit("clicked")
+        if not immediate:
+            button.emit("clicked")
+            page._buttons[1].emit("clicked")
+            page._scan_buttons[0].emit("clicked")
+            page._join_buttons[0].emit("clicked")
+            page.refresh()
+            page.ensure_loaded()
+            page._autoconnect_checks[0].set_active(False)
+            assert list(page._autoconnect.values()) == [True]
+            service.finish(service.result)
+        assert service.scan.call_count == (action == "scan")
+        assert service.join.call_count == (action == "join")
+        assert service.refresh.call_count == 1
+        service.activate.assert_not_called()
+        dialog.assert_not_called()
+        assert not page._loading
+        assert not page._stop_button.get_sensitive()
+        assert page._snapshot is service.result
+
+    @pytest.mark.parametrize("action", ["refresh", "activate", "scan", "join"])
+    @pytest.mark.parametrize("immediate", [False, True])
+    def test_errors_block_scan_and_join_until_explicit_successful_refresh(
+        self, built, action, immediate
+    ):
+        page, _, services, _ = built
+        service = services[0]
+        load(built, NEARBY)
+        page._autoconnect_checks[0].set_active(False)
+        error = "Desktop secret agent denied/cancelled. Profile may already be saved."
+        service.immediate = immediate
+        service.error = error
+        if action == "refresh":
+            page._refresh_button.emit("clicked")
+        elif action == "activate":
+            page._buttons[1].emit("clicked")
+        else:
+            (page._scan_buttons if action == "scan" else page._join_buttons)[0].emit("clicked")
+        if not immediate:
+            service.finish(None, error)
+        assert error in page._status.get_label()
+        assert "Stale observation retained" in page._status.get_label()
+        assert page._snapshot is NEARBY
+        assert page._stale
+        assert not page._loading
+        assert not page._join_buttons[0].get_sensitive()
+        assert not page._scan_buttons[0].get_sensitive()
+        assert "Refresh successfully" in page._scan_buttons[0].get_tooltip_text()
+        refresh_count = service.refresh.call_count
+        page._scan_buttons[0].emit("clicked")
+        page._join_buttons[0].emit("clicked")
+        assert service.scan.call_count == (action == "scan")
+        assert service.join.call_count == (action == "join")
+        assert service.refresh.call_count == refresh_count
+        assert not page._autoconnect_checks[0].get_active()
+        service.immediate = False
+        page._refresh_button.emit("clicked")
+        service.finish(None, "Refresh still unavailable.")
+        assert page._stale
+        assert not page._join_buttons[0].get_sensitive()
+        assert not page._scan_buttons[0].get_sensitive()
+        page._scan_buttons[0].emit("clicked")
+        assert service.scan.call_count == (action == "scan")
+        page._refresh_button.emit("clicked")
+        service.finish(NEARBY)
+        assert not page._stale
+        assert page._join_buttons[0].get_sensitive()
+        assert page._scan_buttons[0].get_sensitive()
+        assert not page._autoconnect_checks[0].get_active()
+        assert service.scan.call_count == (action == "scan")
+        page._scan_buttons[0].emit("clicked")
+        assert service.scan.call_count == (action == "scan") + 1
+        service.finish(NEARBY)
+        assert not page._autoconnect_checks[0].get_active()
+
+    @pytest.mark.parametrize("action", ["scan", "join"])
+    def test_dispatch_exception_releases_operation(self, built, action):
+        page, _, services, _ = built
+        load(built, NEARBY)
+        getattr(services[0], action).side_effect = RuntimeError("<dispatch failed> & retry")
+        (page._scan_buttons if action == "scan" else page._join_buttons)[0].emit("clicked")
+        assert "<dispatch failed> & retry" in page._status.get_label()
+        assert not page._loading
+        assert page._operation is None
+        assert page._stale
+        assert page._refresh_button.get_sensitive()
+
+    @pytest.mark.parametrize("action", ["refresh", "scan", "join"])
+    def test_stop_waiting_is_not_undo_and_late_completion_cannot_release_refresh(
+        self, built, action
+    ):
+        page, _, services, _ = built
+        service = services[0]
+        load(built, NEARBY)
+        page._autoconnect_checks[0].set_active(False)
+        if action == "refresh":
+            page.refresh()
+        else:
+            (page._scan_buttons if action == "scan" else page._join_buttons)[0].emit("clicked")
+        callback = service.callbacks[0]
+        tooltip = page._stop_button.get_tooltip_text()
+        assert "local waiting only" in tooltip
+        assert "may continue" in tooltip
+        assert "profile may already be saved" in tooltip
+        assert "Refresh" in tooltip
+        page._stop_button.emit("clicked")
+        service.cancel.assert_called_once_with()
+        assert not page._loading
+        assert page._operation is None
+        assert page._stale
+        assert "No connection or profile was undone" in page._status.get_label()
+        assert not page._autoconnect_checks[0].get_active()
+        assert not page._join_buttons[0].get_sensitive()
+        assert not page._scan_buttons[0].get_sensitive()
+        refresh_count = service.refresh.call_count
+        page._scan_buttons[0].emit("clicked")
+        page._join_buttons[0].emit("clicked")
+        assert service.scan.call_count == (action == "scan")
+        assert service.join.call_count == (action == "join")
+        assert service.refresh.call_count == refresh_count
+        text = page._status.get_label()
+        page._stop_button.emit("clicked")
+        service.cancel.assert_called_once_with()
+        callback(JOINED, None)
+        assert page._status.get_label() == text
+        page.refresh()
+        operation = page._operation
+        callback(None, "late failure")
+        assert page._operation is operation
+        assert page._loading
+        service.finish(NEARBY)
+        assert not page._loading
+        assert page._snapshot is NEARBY
+        assert page._scan_buttons[0].get_sensitive()
+        assert page._join_buttons[0].get_sensitive()
+        assert not page._autoconnect_checks[0].get_active()
+
+    @pytest.mark.parametrize("action", ["scan", "join"])
+    @pytest.mark.parametrize("retire", ["refresh", "rebuild", "close"])
+    def test_retired_controls_and_completions_cannot_dispatch_or_adopt(self, built, action, retire):
+        page, _, services, _ = built
+        service = services[0]
+        load(built, NEARBY)
+        old_scan, old_join = page._scan_buttons[0], page._join_buttons[0]
+        old_check = page._autoconnect_checks[0]
+        old_refresh, old_stop = page._refresh_button, page._stop_button
+        old_check.set_active(False)
+        (old_scan if action == "scan" else old_join).emit("clicked")
+        callback = service.callbacks[0]
+        if retire == "refresh":
+            service.finish(NEARBY)
+            page.refresh()
+        elif retire == "rebuild":
+            page.build(Adw.HeaderBar())
+            page.refresh()
+        else:
+            page.close()
+        operation = page._operation
+        text = page._status.get_label()
+        old_scan.emit("clicked")
+        old_join.emit("clicked")
+        old_check.set_active(True)
+        if retire == "rebuild":
+            old_refresh.emit("clicked")
+            old_stop.emit("clicked")
+        callback(JOINED, None)
+        callback(None, "retired failure")
+        assert page._operation is operation
+        assert page._status.get_label() == text
+        assert page._snapshot is NEARBY
+        assert list(page._autoconnect.values()) == [False]
+        assert service.scan.call_count == (action == "scan")
+        assert service.join.call_count == (action == "join")
+        if retire != "close":
+            services[-1].finish(NEARBY)
+            assert not page._autoconnect_checks[0].get_active()
+
+    @pytest.mark.parametrize("action", ["scan", "join"])
+    @pytest.mark.parametrize("signal", ["unrealize", "destroy", "window-removed"])
+    def test_lifecycle_retires_nearby_operations_safely(self, built, action, signal):
+        page, view, services, _ = built
+        load(built, NEARBY)
+        app = Gtk.Application(application_id=f"org.attune.NearbyNetworkPageTest.t{uuid4().hex}")
+        windows: list[Gtk.ApplicationWindow] = []
+        try:
+            app.register(None)
+            window = Gtk.ApplicationWindow(application=app)
+            windows.append(window)
+            window.set_child(view)
+            if signal == "window-removed":
+                page.bind_lifecycle(window)
+
+                def hook():
+                    app.remove_window(window)
+
+            else:
+                fake = Mock(spec=Gtk.Window)
+                fake.get_application.return_value = None
+                page.bind_lifecycle(fake)
+                hooks = dict(call.args for call in fake.connect.call_args_list)
+
+                def hook():
+                    hooks[signal](fake)
+
+            (page._scan_buttons if action == "scan" else page._join_buttons)[0].emit("clicked")
+            callback = services[0].callbacks[0]
+            hook()
+            assert page._closed
+            assert page._operation is None
+            assert not page._loading
+            assert not page._stop_button.get_sensitive()
+            callback(JOINED, None)
+            assert page._snapshot is NEARBY
+            services[0].close.assert_called_once_with()
+        finally:
+            for owned_window in windows:
+                owned_window.set_child(None)
+                if owned_window in app.get_windows():
+                    app.remove_window(owned_window)
+                owned_window.destroy()
+            app.quit()

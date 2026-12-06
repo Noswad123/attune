@@ -21,14 +21,20 @@ Historical upstream releases remain in [CHANGELOG.md](CHANGELOG.md).
 - General visual options: inner/outer gaps, border size, active/inactive border colors.
 - Decoration, animations, and bezier curves.
 - Monitor configuration with live preview confirmation.
-- Network: **Devices -> Network** observes devices and existing supported Ethernet/
-  infrastructure Wi-Fi profiles, with explicit **Connect** actions inside Attune.
-  Requires libnm with the NM introspection typelib and a running NetworkManager.
-  Entry/Refresh does not request Wi-Fi scans or change connections. Connect is live,
-  may interrupt networking and stays outside compositor Save/Undo. Attune adds no
-  password-verification/confirmation step and collects no credentials; normal system
-  authorization and existing desktop secret agents may still prompt. New profiles,
-  Disconnect, VPN/hotspot, radio controls and IP/DNS editing are not included.
+- Network: **Devices -> Network** shows devices, configured profiles and cached
+  nearby Wi-Fi with signal, security and connection state. **Connect** uses an
+  existing profile; explicit **Scan** discovers nearby networks, and **Connect and
+  save** joins open, WPA2-Personal or WPA3-Personal networks through NetworkManager.
+  New profiles are user-restricted and saved for the selected interface; NM may
+  also bind the selected access point. The autoconnect checkbox affects new
+  profiles only. Requires libnm/NM introspection and a running NetworkManager.
+  Secured joins need an existing NetworkManager credential agent; a PolicyKit
+  agent alone cannot prompt for Wi-Fi passwords. Attune adds no password-verification
+  layer or password store. Entry/Refresh never requests a scan or changes connections.
+  **Stop waiting** cancels local tracking, not a connection or saved profile.
+  Actions are live, may interrupt networking and stay outside compositor Save/Undo.
+  New hidden/enterprise/WEP/OWE setups, profile editing, Disconnect, VPN/hotspot,
+  radio switches and IP/DNS editing remain outside scope. Live behavior is unverified.
   See the [Network boundary](docs/architecture.md#network-existing-profile-activation).
 - Audio: **Devices -> Audio** lists outputs and the observed default, with
   **Use as default output**, a current-default **0–100% volume slider + Apply volume**,

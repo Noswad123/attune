@@ -187,7 +187,7 @@ def network_services(monkeypatch):
     snapshot = network.NetworkSnapshot(":1.42", (device,), "initial")
 
     def service():
-        instance = MagicMock(spec=["refresh", "activate", "close"])
+        instance = MagicMock(spec=["refresh", "activate", "scan", "join", "cancel", "close"])
         instance.refresh.side_effect = lambda callback: callback(snapshot, None)
 
         def activate(observed, selected_device, selected_profile, callback):
@@ -962,6 +962,84 @@ class TestWidgetSmoke:
         assert not config.managed_path().exists()
         window.destroy()
         service.close.assert_called_once()
+
+    def test_new_wifi_scan_and_join_are_explicit_and_keep_editor_drafts(
+        self, app, network_services
+    ):
+        window = HyprModWindow(application=app)
+        service = network_services[-1]
+        owner = ":1.42"
+        path = "/org/freedesktop/NetworkManager/Devices/2"
+        ap = network.NetworkAccessPoint(
+            "/org/freedesktop/NetworkManager/AccessPoint/1",
+            "AA:BB:CC:DD:EE:FF",
+            b"Cafe",
+            75,
+            "wpa2-personal",
+            1,
+            0,
+            0x188,
+            2,
+            100,
+            path,
+            "wlan0",
+            owner,
+            True,
+        )
+        device = network.NetworkDevice(
+            path, "wlan0", "802-11-wireless", "disconnected", None, (), True
+        )
+        initial = network.NetworkSnapshot(owner, (device,), "cached")
+        scanned_device = replace(device, access_points=(ap,), last_scan=101000)
+        scanned = network.NetworkSnapshot(owner, (scanned_device,), "scanned")
+        profile = network.NetworkProfile(
+            "/org/freedesktop/NetworkManager/Settings/2",
+            "22222222-2222-4222-8222-222222222222",
+            "Cafe",
+            "saved",
+            ap.ssid,
+            ap.security,
+        )
+        connected = replace(
+            scanned_device,
+            state="activated",
+            active_uuid=profile.uuid,
+            active_ap_path=ap.path,
+            profiles=(profile,),
+        )
+        service.refresh.side_effect = lambda callback: callback(initial, None)
+        service.scan.side_effect = lambda observed, target, callback: callback(scanned, None)
+        service.join.side_effect = lambda observed, target, selected, callback, *, autoconnect: (
+            callback(network.NetworkSnapshot(owner, (connected,), "joined"), None)
+        )
+        window._on_option_changed("decoration:rounding", 17)
+        saved = dict(window.saved_values)
+        undo = list(window._undo._undo_stack)
+        service.scan.assert_not_called()
+        service.join.assert_not_called()
+        window.show_page("network")
+        page = window._network_page
+        assert page is not None
+        service.scan.assert_not_called()
+        service.join.assert_not_called()
+        page._autoconnect_checks[0].set_active(False)
+        service.scan.assert_not_called()
+        service.join.assert_not_called()
+        page._scan_buttons[0].emit("clicked")
+        service.scan.assert_called_once()
+        assert not page._autoconnect_checks[0].get_active()
+        service.join.assert_not_called()
+        page._join_buttons[0].emit("clicked")
+        service.join.assert_called_once()
+        assert service.join.call_args.args[:3] == (scanned, scanned_device, ap)
+        assert service.join.call_args.kwargs == {"autoconnect": False}
+        assert "saved" in page._status.get_label().lower()
+        assert not page._join_buttons[0].get_sensitive()
+        assert window.get_visible_dialog() is None
+        assert window.has_dirty()
+        assert window.saved_values == saved
+        assert list(window._undo._undo_stack) == undo
+        assert not config.managed_path().exists()
 
     def test_audio_is_lazy_live_and_independent_of_editor_drafts(self, app, audio_collectors):
         collector, selector = audio_collectors
