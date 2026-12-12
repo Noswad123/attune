@@ -31,6 +31,7 @@ from hyprmod.core.transaction_records import route_binding, validate_transaction
 from hyprmod.core.undo import OptionChange, PairedOptionChange, SavedListSnapshot, UndoManager
 from hyprmod.pages.animations import AnimationsPage
 from hyprmod.pages.audio import AudioPage
+from hyprmod.pages.backgrounds import BackgroundsPage
 from hyprmod.pages.backups import BackupsPage
 from hyprmod.pages.binds import BindsPage
 from hyprmod.pages.bluetooth import BluetoothPage
@@ -120,6 +121,7 @@ class HyprModWindow(Adw.ApplicationWindow):
         self._health_page: HealthPage | None = None
         self._audio_page: AudioPage | None = None
         self._network_page: NetworkPage | None = None
+        self._backgrounds_page: BackgroundsPage | None = None
         self._backups_page: BackupsPage | None = None
         self._scope_recovery_page: ScopeRecoveryPage | None = None
         self._pre_search_page_id: str | None = None
@@ -238,6 +240,7 @@ class HyprModWindow(Adw.ApplicationWindow):
             "save-bindings",
             "source-bindings",
             "save-input",
+            "backgrounds",
         }:
             return
         self._editor_invalidated |= invalidate
@@ -264,6 +267,7 @@ class HyprModWindow(Adw.ApplicationWindow):
                 "bluetooth",
                 "audio",
                 "network",
+                "backgrounds",
             }:
                 page = self._page_stack.get_child_by_name(name)
                 if page is not None:
@@ -500,6 +504,15 @@ class HyprModWindow(Adw.ApplicationWindow):
         self._search_page_builder.add_entries(self._input_page.get_search_entries())
 
         # Standalone pages have no separate dirty/undo state.
+        self._backgrounds_page = BackgroundsPage(
+            begin_apply=self.begin_background_apply, finish_apply=self.finish_background_apply
+        )
+        self._page_stack.add_named(
+            self._backgrounds_page.build(header=self._make_page_header("Backgrounds")),
+            "backgrounds",
+        )
+        self._page_titles["backgrounds"] = "Backgrounds"
+        self._backgrounds_page.bind_lifecycle(self)
         self._audio_page = AudioPage()
         self._page_stack.add_named(
             self._audio_page.build(header=self._make_page_header("Audio")), "audio"
@@ -1009,6 +1022,8 @@ class HyprModWindow(Adw.ApplicationWindow):
                 self._audio_page.ensure_loaded()
             if gid == "network" and self._network_page is not None:
                 self._network_page.ensure_loaded()
+            if gid == "backgrounds" and self._backgrounds_page is not None:
+                self._backgrounds_page.ensure_loaded()
             if gid == "backups" and self._backups_page is not None:
                 self._backups_page.ensure_loaded()
             if gid in {"input", "cursor"} and self._input_page is not None:
@@ -1231,6 +1246,29 @@ class HyprModWindow(Adw.ApplicationWindow):
                 isinstance(entry, SavedListSnapshot) and entry.page_attr == "_source_bindings_page"
             )
         )
+
+    def begin_background_apply(self) -> bool:
+        if self._restore_in_progress:
+            return False
+        if self._monitors_page and self._monitors_page.is_confirm_pending():
+            return False
+        self._restore_owner = "backgrounds"
+        self._restore_in_progress = True
+        try:
+            self._set_editor_sensitive(False)
+        except Exception:
+            self._restore_owner = None
+            self._restore_in_progress = False
+            self._set_editor_sensitive(not self._editor_invalidated)
+            raise
+        return True
+
+    def finish_background_apply(self) -> None:
+        if self._restore_owner != "backgrounds":
+            return
+        self._restore_owner = None
+        self._restore_in_progress = False
+        self._set_editor_sensitive(not self._editor_invalidated)
 
     def begin_source_bindings_save(self) -> bool:
         if not self.editor_edit_allowed():

@@ -53,6 +53,7 @@ class TestFocusedNavigation:
             "BluetoothPage",
             "AudioPage",
             "NetworkPage",
+            "BackgroundsPage",
             "ManagedBindingsPage",
             "SourceBindingsPage",
             "PendingChangesPage",
@@ -73,6 +74,12 @@ class TestFocusedNavigation:
         network_page.assert_called_once_with()
         network_page.return_value.ensure_loaded.assert_not_called()
         network_page.return_value.bind_lifecycle.assert_called_once_with(win)
+        backgrounds_page = cast(MagicMock, window_module.BackgroundsPage)
+        backgrounds_page.assert_called_once_with(
+            begin_apply=win.begin_background_apply, finish_apply=win.finish_background_apply
+        )
+        backgrounds_page.return_value.ensure_loaded.assert_not_called()
+        backgrounds_page.return_value.bind_lifecycle.assert_called_once_with(win)
         health_page = cast(MagicMock, window_module.HealthPage)
         health_page.assert_called_once_with(config.managed_path())
         health_page.return_value.ensure_loaded.assert_not_called()
@@ -132,6 +139,112 @@ class TestFocusedNavigation:
         HyprModWindow.show_page(win, "general")
         HyprModWindow.show_page(win, "network")
         assert win._network_page.ensure_loaded.call_count == 2
+
+    def test_backgrounds_navigation_is_lazy_and_refreshes_each_entry(self):
+        win = MagicMock()
+        win._page_titles = {"backgrounds": "Backgrounds", "general": "General"}
+        win._monitors_page = None
+        HyprModWindow.show_page(win, "backgrounds")
+        HyprModWindow.show_page(win, "general")
+        HyprModWindow.show_page(win, "backgrounds")
+        assert win._backgrounds_page.ensure_loaded.call_count == 2
+
+    @pytest.mark.parametrize("writer,preview", [(True, False), (False, True)])
+    def test_backgrounds_owner_refuses_other_writer_or_preview(self, writer, preview):
+        win = MagicMock()
+        win._restore_in_progress = writer
+        win._restore_owner = "save" if writer else None
+        win._monitors_page.is_confirm_pending.return_value = preview
+        assert HyprModWindow.begin_background_apply(win) is False
+        assert win._restore_owner == ("save" if writer else None)
+        win._set_editor_sensitive.assert_not_called()
+
+    def test_backgrounds_owner_independent_of_drafts_and_editor_uncertainty(self):
+        win = MagicMock()
+        win._restore_in_progress = False
+        win._restore_owner = None
+        win._editor_invalidated = True
+        win._monitors_page.is_confirm_pending.return_value = False
+        assert HyprModWindow.begin_background_apply(win) is True
+        assert win._restore_owner == "backgrounds"
+        win._set_editor_sensitive.assert_called_once_with(False)
+        assert HyprModWindow._on_close_request(win) is True
+        HyprModWindow.finish_restore(win, True)
+        HyprModWindow.finish_source_bindings_save(win)
+        HyprModWindow.finish_scope_restore(win, True)
+        assert win._restore_in_progress is True
+        assert win._restore_owner == "backgrounds"
+        HyprModWindow.finish_background_apply(win)
+        assert win._restore_in_progress is False
+        assert win._editor_invalidated is True
+        assert win._set_editor_sensitive.call_count == 2
+        win._set_editor_sensitive.assert_called_with(False)
+        win.has_dirty.assert_not_called()
+        win.app_state.mark_saved.assert_not_called()
+        win._undo.clear.assert_not_called()
+        win._restore_owner = "save"
+        win._restore_in_progress = True
+        HyprModWindow.finish_background_apply(win)
+        assert win._restore_owner == "save"
+        assert win._restore_in_progress is True
+        assert win._set_editor_sensitive.call_count == 2
+
+    @pytest.mark.parametrize("invalidated", [False, True])
+    @pytest.mark.parametrize("rollback_fails", [False, True])
+    def test_backgrounds_setup_failure_retires_owner_before_widget_rollback(
+        self, invalidated, rollback_fails
+    ):
+        win = MagicMock()
+        win._restore_in_progress = False
+        win._restore_owner = None
+        win._editor_invalidated = invalidated
+        win._monitors_page = None
+        calls = []
+
+        def sensitivity(sensitive):
+            calls.append(sensitive)
+            if len(calls) == 1:
+                assert win._restore_owner == "backgrounds"
+                assert win._restore_in_progress is True
+                raise RuntimeError("setup failed")
+            assert win._restore_owner is None
+            assert win._restore_in_progress is False
+            if rollback_fails:
+                raise RuntimeError("rollback widgets failed")
+
+        win._set_editor_sensitive.side_effect = sensitivity
+        with pytest.raises(RuntimeError, match="failed"):
+            HyprModWindow.begin_background_apply(win)
+        assert calls == [False, not invalidated]
+        assert win._restore_owner is None
+        assert win._restore_in_progress is False
+        assert win._editor_invalidated is invalidated
+        win.has_dirty.assert_not_called()
+
+    @pytest.mark.parametrize("invalidated", [False, True])
+    def test_backgrounds_finish_retires_owner_even_when_widget_restore_fails(self, invalidated):
+        win = MagicMock()
+        win._restore_owner = "backgrounds"
+        win._restore_in_progress = True
+        win._editor_invalidated = invalidated
+
+        def sensitivity(sensitive):
+            assert sensitive is not invalidated
+            assert win._restore_owner is None
+            assert win._restore_in_progress is False
+            raise RuntimeError("widget restore failed")
+
+        win._set_editor_sensitive.side_effect = sensitivity
+        with pytest.raises(RuntimeError, match="widget restore failed"):
+            HyprModWindow.finish_background_apply(win)
+        HyprModWindow.finish_background_apply(win)
+        win._set_editor_sensitive.assert_called_once_with(not invalidated)
+        win._restore_owner = "save"
+        win._restore_in_progress = True
+        HyprModWindow.finish_background_apply(win)
+        assert win._restore_owner == "save"
+        assert win._restore_in_progress is True
+        assert win._editor_invalidated is invalidated
 
     def test_monitor_preview_blocks_network_observation(self):
         win = MagicMock()

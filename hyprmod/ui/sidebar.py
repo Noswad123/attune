@@ -195,6 +195,7 @@ class Sidebar:
         appearance = new_category("Appearance & Motion")
         for group_id in SCHEMA_PAGES:
             add_schema_row(appearance, group_id)
+        add_row(appearance, "backgrounds", "Backgrounds", "image-x-generic-symbolic")
 
         display = new_category("Displays")
         add_row(display, "monitors", "Monitors", MONITORS_ICON)

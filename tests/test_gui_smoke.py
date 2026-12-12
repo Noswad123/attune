@@ -7,16 +7,19 @@ import threading
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import cast
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 from gi.repository import Adw, Gio, GLib, Gtk
+from hyprland_monitors import MonitorState
 from hyprland_socket import HyprlandError
 
 from hyprmod import main as main_module
 from hyprmod.core import (
     audio,
+    backgrounds,
     backups,
     bindings,
     config,
@@ -113,6 +116,27 @@ def startup_assessment(monkeypatch, isolated_user_paths):
             MagicMock(side_effect=AssertionError("Mock scoped restore API explicitly")),
         )
     return collector
+
+
+@pytest.fixture(autouse=True)
+def backgrounds_collectors(monkeypatch):
+    collectors = {}
+    for name in (
+        "observe",
+        "observe_blur",
+        "preview",
+        "apply_desktop",
+        "apply_lockscreen",
+        "apply_blur",
+    ):
+        collector = MagicMock(
+            side_effect=backgrounds.BackgroundsError(
+                "test-offline", "Mock the background helper explicitly"
+            )
+        )
+        monkeypatch.setattr(backgrounds, name, collector)
+        collectors[name] = collector
+    return collectors
 
 
 @pytest.fixture(autouse=True)
@@ -305,6 +329,346 @@ def _widgets(widget):
 
 
 class TestWidgetSmoke:
+    def test_backgrounds_mock_page_has_same_lazy_window_lifecycle(self, app, monkeypatch):
+        class MockBackgroundsPage:
+            def __init__(self, *, begin_apply, finish_apply):
+                self.begin_apply = begin_apply
+                self.finish_apply = finish_apply
+                self.ensure_loaded = MagicMock()
+                self.bind_lifecycle = MagicMock()
+
+            def build(self, *, header):
+                view = Adw.ToolbarView()
+                view.add_top_bar(header)
+                return view
+
+        monkeypatch.setattr("hyprmod.window.BackgroundsPage", MockBackgroundsPage)
+        window = HyprModWindow(application=app)
+        page = cast(MockBackgroundsPage, window._backgrounds_page)
+        page.ensure_loaded.assert_not_called()
+        page.bind_lifecycle.assert_called_once_with(window)
+        window.show_page("backgrounds")
+        page.ensure_loaded.assert_called_once_with()
+        assert "backgrounds" in window._sidebar._rows_by_id
+        assert "backgrounds" in window._page_titles
+        assert page not in window.section_pages
+        assert not config.managed_path().exists()
+
+    @pytest.mark.parametrize("invalidated", [False, True])
+    @pytest.mark.parametrize("close_page", [False, True])
+    @pytest.mark.parametrize("background_action", ["desktop", "blur"])
+    def test_backgrounds_pending_apply_preserves_editor_and_owns_close_veto(
+        self, app, backgrounds_collectors, monkeypatch, invalidated, close_page, background_action
+    ):
+        window = HyprModWindow(application=app)
+        window._on_option_changed("decoration:rounding", 17)
+        monitors = window._monitors_page
+        if monitors is None:
+            raise AssertionError("Monitors page was not registered")
+        monitor_apply = MagicMock()
+        monkeypatch.setattr(window.hypr.monitors, "apply", monitor_apply)
+        monkeypatch.setattr(
+            "hyprmod.pages.monitors.page.get_monitor_capabilities", MagicMock(return_value={})
+        )
+        monitors._monitors = [
+            MonitorState(
+                name="DP-1",
+                make="Test",
+                model="Display",
+                width=1920,
+                height=1080,
+                refresh_rate=60.0,
+                x=0,
+                y=0,
+                scale=1.0,
+            )
+        ]
+        monitors._save_snapshot()
+        monitors._save_confirmed_snapshot()
+        monitors._rebuild()
+        monitor_lines = monitors.get_monitor_lines()
+        monitor_baseline = [asdict(monitor) for monitor in monitors._saved_monitors]
+        appearance_view = window._page_stack.get_child_by_name("decoration")
+        monitor_view = window._page_stack.get_child_by_name("monitors")
+        if appearance_view is None or monitor_view is None:
+            raise AssertionError("Editor views were not registered")
+        appearance_row = window._option_rows["decoration:rounding"].row
+        appearance_spins = [
+            widget for widget in _widgets(appearance_row) if isinstance(widget, Gtk.SpinButton)
+        ]
+        appearance_values = [spin.get_value() for spin in appearance_spins]
+        monitor_controls = [
+            widget
+            for widget in _widgets(monitor_view)
+            if isinstance(widget, (Gtk.Button, Gtk.Switch, Gtk.SpinButton, Gtk.DropDown))
+        ]
+        assert monitor_controls
+        window._editor_invalidated = invalidated
+        window._set_editor_sensitive(not invalidated)
+        saved = dict(window.saved_values)
+        values = dict(window.app_state.get_all_live_values())
+        undo = list(window._undo._undo_stack)
+        redo = list(window._undo._redo_stack)
+        section_pages = list(window.section_pages)
+        independent_pages = (
+            window._input_page,
+            window._managed_bindings_page,
+            window._source_bindings_page,
+        )
+        independent_state = [
+            (
+                unit.get_config() if unit.baseline is not None else None,
+                unit.baseline,
+                unit.is_dirty(),
+            )
+            for unit in independent_pages
+            if unit is not None
+        ]
+        page = window._backgrounds_page
+        if page is None:
+            raise AssertionError("Backgrounds page was not registered")
+        image = backgrounds.BackgroundImage("/fake/image.png", "image.png", 12, 1, 2, "image")
+        target = backgrounds.BackgroundTarget(
+            "coding", 1, "coding", True, "~/old.png", "/fake/old.png", (), True, None, "target"
+        )
+        snapshot = backgrounds.BackgroundSnapshot(
+            raw="snapshot",
+            helper_path="/fake/helper",
+            helper_identity="identity",
+            environment_identity="env",
+            config_root="/fake/config",
+            cache_root="/fake/cache",
+            capabilities=("snapshot", "desktop-key-apply", "local-lockscreen-apply"),
+            config_status="valid",
+            local_override_status="absent",
+            cache_link_status="absent",
+            desktop_default=None,
+            directories=("/fake",),
+            images=(image,),
+            workspaces=(target,),
+            catalog_truncated=False,
+            runtime="unavailable",
+            lockscreen_local_value=None,
+            lockscreen_effective_path=None,
+            lockscreen_origin="missing",
+            desktop_blockers=(),
+            lockscreen_blockers=(),
+            warnings=(),
+        )
+        page._snapshot = snapshot
+        page._image = page._preview_image = image
+        page._target = target
+        page._stale = False
+        blur_snapshot = backgrounds.BackgroundBlurSnapshot(
+            "blur",
+            "/fake/helper",
+            "identity",
+            "env",
+            "/fake/config",
+            "/fake/cache",
+            "absent",
+            None,
+            "off",
+            "default",
+            "ready",
+            (),
+            (),
+        )
+        page._blur_snapshot = blur_snapshot
+        page._blur_switch.set_active(True)
+        page._update_controls()
+        view = window._page_stack.get_child_by_name("backgrounds")
+        if view is None:
+            raise AssertionError("Backgrounds view was not registered")
+        assert view.get_sensitive()
+        writer = backgrounds_collectors[
+            "apply_blur" if background_action == "blur" else "apply_desktop"
+        ]
+        writer.side_effect = None
+        writer.return_value = backgrounds.BackgroundApplyResult(
+            backgrounds.PROTOCOL,
+            1,
+            "apply-result",
+            "desktop",
+            target.key,
+            "saved-only",
+            "saved",
+            "not-visible",
+            "not-applicable",
+            (),
+            True,
+            False,
+            None,
+            "Inactive workspace saved only.",
+        )
+        if background_action == "blur":
+            writer.return_value = backgrounds.BackgroundBlurResult(
+                backgrounds.PROTOCOL,
+                1,
+                "lockscreen-blur-result",
+                "lockscreen-blur",
+                "on",
+                "saved-only",
+                "saved",
+                "not-attempted",
+                True,
+                False,
+                None,
+                "Saved for the next normal lock.",
+            )
+        workers = []
+
+        def thread(*, target, daemon):
+            assert daemon is False
+            return MagicMock(start=lambda: workers.append(target))
+
+        monkeypatch.setattr("hyprmod.pages.backgrounds.threading.Thread", thread)
+        getattr(page, f"_{background_action}_apply").emit("clicked")
+        assert len(workers) == 1
+        assert window._restore_owner == "backgrounds"
+        assert not appearance_view.is_sensitive()
+        assert not appearance_row.is_sensitive()
+        assert not monitor_view.is_sensitive()
+        assert all(not control.is_sensitive() for control in monitor_controls)
+        assert view.is_sensitive()
+        assert not page._desktop_apply.is_sensitive()
+        assert not page._lockscreen_apply.is_sensitive()
+        assert not page._refresh_button.is_sensitive()
+        for name in ("save", "undo", "redo"):
+            action = window.lookup_action(name)
+            if not isinstance(action, Gio.SimpleAction):
+                raise AssertionError(f"Missing editor action: {name}")
+            assert not action.get_enabled()
+            action.activate(None)
+        # Focus/action activation obeys GTK sensitivity; forced widget signals do not.
+        assert not appearance_row.grab_focus()
+        for control in monitor_controls:
+            assert not control.grab_focus()
+        _render()
+        monitor_apply.assert_not_called()
+        assert not monitors.is_confirm_pending()
+        assert window._on_close_request() is True
+        assert window.begin_source_bindings_save() is False
+        assert window.begin_background_apply() is False
+        window.finish_restore(True)
+        window.finish_scope_restore(True)
+        window.finish_source_bindings_save()
+        assert window._restore_owner == "backgrounds"
+        with pytest.raises(ValueError):
+            window.begin_scope_restore()
+        if close_page:
+            page.close()
+        completions = []
+        with monkeypatch.context() as scoped:
+            scoped.setattr(
+                GLib,
+                "idle_add",
+                lambda callback, *args: completions.append(lambda: callback(*args)),
+            )
+            workers.pop()()
+        completion = completions.pop()
+        completion()
+        if background_action == "blur":
+            writer.assert_called_once_with(blur_snapshot, "on")
+            backgrounds_collectors["apply_desktop"].assert_not_called()
+            backgrounds_collectors["apply_lockscreen"].assert_not_called()
+        else:
+            writer.assert_called_once_with(snapshot, target, image)
+            backgrounds_collectors["apply_blur"].assert_not_called()
+        assert window._restore_owner is None
+        assert not window._restore_in_progress
+        assert window._on_close_request() is False
+        assert window._editor_invalidated is invalidated
+        assert view.is_sensitive()
+        assert page._refresh_button.is_sensitive() is not close_page
+        assert appearance_view.is_sensitive() is not invalidated
+        assert appearance_row.is_sensitive() is not invalidated
+        assert monitor_view.is_sensitive() is not invalidated
+        for name in ("save", "undo", "redo"):
+            action = window.lookup_action(name)
+            if not isinstance(action, Gio.SimpleAction):
+                raise AssertionError(f"Missing editor action: {name}")
+            assert action.get_enabled() is not invalidated
+        assert window.begin_background_apply()
+        completion()
+        assert window._restore_owner == "backgrounds"
+        assert window._restore_in_progress
+        assert not appearance_view.is_sensitive()
+        assert not monitor_view.is_sensitive()
+        window.finish_background_apply()
+        assert appearance_view.is_sensitive() is not invalidated
+        assert monitor_view.is_sensitive() is not invalidated
+        assert window.saved_values == saved
+        assert window.app_state.get_all_live_values() == values
+        assert [spin.get_value() for spin in appearance_spins] == appearance_values
+        assert list(window._undo._undo_stack) == undo
+        assert list(window._undo._redo_stack) == redo
+        assert window.section_pages == section_pages
+        assert [
+            (
+                unit.get_config() if unit.baseline is not None else None,
+                unit.baseline,
+                unit.is_dirty(),
+            )
+            for unit in independent_pages
+            if unit is not None
+        ] == independent_state
+        assert window.has_dirty()
+        assert monitors.get_monitor_lines() == monitor_lines
+        assert [asdict(monitor) for monitor in monitors._saved_monitors] == monitor_baseline
+        monitor_apply.assert_not_called()
+        assert not config.managed_path().exists()
+
+    @pytest.mark.parametrize("invalidated", [False, True])
+    @pytest.mark.parametrize("rollback_fails", [False, True])
+    def test_backgrounds_native_sensitivity_setup_failure_releases_authority(
+        self, app, backgrounds_collectors, monkeypatch, invalidated, rollback_fails
+    ):
+        window = HyprModWindow(application=app)
+        window._on_option_changed("decoration:rounding", 17)
+        window._editor_invalidated = invalidated
+        window._set_editor_sensitive(not invalidated)
+        saved = dict(window.saved_values)
+        values = dict(window.app_state.get_all_live_values())
+        undo = list(window._undo._undo_stack)
+        restore_sensitivity = window._set_editor_sensitive
+        calls = []
+
+        def sensitivity(sensitive):
+            calls.append(sensitive)
+            restore_sensitivity(sensitive)
+            if len(calls) == 1:
+                raise RuntimeError("sensitivity setup failed")
+            assert window._restore_owner is None
+            assert not window._restore_in_progress
+            if rollback_fails:
+                raise RuntimeError("sensitivity rollback failed")
+
+        monkeypatch.setattr(window, "_set_editor_sensitive", sensitivity)
+        with pytest.raises(RuntimeError, match="failed"):
+            window.begin_background_apply()
+        assert calls == [False, not invalidated]
+        assert window._restore_owner is None
+        assert not window._restore_in_progress
+        assert window._on_close_request() is False
+        for name in ("decoration", "monitors"):
+            view = window._page_stack.get_child_by_name(name)
+            if view is None:
+                raise AssertionError(f"Missing editor view: {name}")
+            assert view.is_sensitive() is not invalidated
+        for name in ("save", "undo", "redo"):
+            action = window.lookup_action(name)
+            if not isinstance(action, Gio.SimpleAction):
+                raise AssertionError(f"Missing editor action: {name}")
+            assert action.get_enabled() is not invalidated
+        assert window.saved_values == saved
+        assert window.app_state.get_all_live_values() == values
+        assert list(window._undo._undo_stack) == undo
+        assert window._editor_invalidated is invalidated
+        for name in ("apply_desktop", "apply_lockscreen"):
+            backgrounds_collectors[name].assert_not_called()
+        assert not config.managed_path().exists()
+
     @pytest.mark.parametrize("route", ["legacy-clear", "blocked", "error"])
     def test_async_startup_routes_after_responsive_checking_window(
         self, app, startup_assessment, monkeypatch, route

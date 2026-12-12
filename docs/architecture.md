@@ -12,6 +12,8 @@ and search indexing. It exposes general visual options (gaps, border size/colors
 decoration, animations/beziers, monitors, Devices, Cursor, managed Keybindings, Pending Changes,
 and read-only Settings. Audio and Network are independent live utilities for the
 bounded system operations documented below, not compositor configuration units.
+Native Appearance -> Backgrounds is another independent utility, with explicit
+workspace mapping and machine-local lockscreen actions, not a general workspace editor.
 Health is an independent read-only utility, also available from startup recovery.
 Backup inspection is another independent read-only utility. Its separate disk
 restoration workflow participates in the editor exclusion gate, not ordinary
@@ -37,6 +39,216 @@ editor routing. Legacy APIs apply only to `legacy-clear`; the M3 sections retain
 supporting contracts, not a requirement to finish every foreign-recovery edge case.
 
 ## API / Interfaces
+
+### Native Backgrounds
+
+#### Overview
+
+`BackgroundsPage` is available in the admitted normal legacy/pair editors, outside
+compositor drafts, Pending, Save and Undo. Scoped offline checks passed; live
+acceptance pending. Entry/Refresh reads existing
+library roots/images, workspace mappings and lockscreen origin. Build, selection
+and preview do not write. There is no download/import, directory editor, rotation,
+global-all-monitors action, theme engine, service management or legacy picker fallback.
+
+#### API / Interfaces
+
+`core.backgrounds.observe()` returns frozen `BackgroundSnapshot`, `BackgroundImage`
+and `BackgroundTarget` records. Snapshot binds config/cache roots, helper route/
+identity and an environment hash. Targets distinguish saved mapping, effective
+path and observed visible monitors; effective is resolution, not renderer/pixel
+observation. The workspace dropdown starts at a non-target placeholder and requires
+explicit selection. Ambiguous/unwritable targets remain labeled and disabled.
+
+Only the installed `$XDG_CONFIG_HOME/hypr/scripts/hypr-workspace-wallpaper` is used
+(`~/.config` fallback). Image selection uses `api-v1 snapshot`, `api-v1 apply-desktop`
+and `api-v1 apply-lockscreen`. Protocol `hypr-workspace-wallpaper`, version 1, advertises
+`snapshot`, `desktop-key-apply` and `local-lockscreen-apply` capabilities. Missing,
+unsupported or malformed responses fail closed; the app never falls back to a
+checkout helper or the helper's broader legacy CLI.
+
+`apply_desktop(snapshot, target, image)` and `apply_lockscreen(snapshot, image)`
+return `BackgroundApplyResult`, with separate outcome, persistence, runtime, cache,
+per-monitor status and may-have-written/applied flags. Only explicit Apply delegates
+mutation. The helper is the sole writer for this workflow.
+
+#### Data Flow
+
+1. Read-only snapshot inspects existing config/local override/cache routes and
+   bounded workspace/monitor IPC. It creates no directories, lock files, defaults,
+   repairs or services. Library enumeration is nonrecursive, capped at 8,192 scanned
+   entries and 512 admitted images; truncation and unavailable observations are visible.
+2. Selecting an image starts one disposable isolated decoder off GTK, not a gallery
+   thumbnail sweep. `preview()` supervises it with a five-second deadline. Sources
+   are bounded to 32 MiB, 16,384 per dimension and 40 million pixels; output is at
+   most 960 x 540 and 3 MiB PNG, with a 1 GiB decoder address-space cap. Optional
+   GdkPixbuf loads only in the decoder; missing codecs/corrupt/changed images fail
+   closed. The worker creates the texture off GTK; GTK adopts the matching result.
+3. Apply revalidates helper/environment context and selected snapshot membership,
+   then decodes again against the original image proof. The helper rechecks fresh
+   catalog/image identity, output aliases and action-specific CAS evidence under
+   `$XDG_CACHE_HOME/hypr/.workspace-wallpaper.lock`. Desktop CAS binds config hash/
+   route and workspace key/id/name/source identity; visibility is refreshed, not
+   frozen as CAS. New workspace keys require observed runtime identity.
+4. Desktop Apply updates only `workspaces[selected_key]` in existing valid shared
+   `hypr/workspace-wallpapers.json`. Atomic replacement targets the resolved file,
+   preserving safe Stow links and unrelated keys (not necessarily formatting).
+   Only monitors freshly showing that selected workspace receive hyprpaper requests;
+   no blank/global monitor target is sent by this API. Nonvisible/offline configured
+   mappings can be saved without runtime application.
+5. Separate lockscreen Apply CAS-checks the local override and cache link, writes
+   `hypr/lockscreen-wallpaper.local`, then replaces derived
+   `$XDG_CACHE_HOME/hypr/lockscreen-wallpaper`. It never edits shared lockscreen
+   defaults/host maps, mutates images or launches a lockscreen. The existing safe
+   cache root is required; explicit Apply may create its safe `hypr` directory and
+   lock, allowing only that helper-owned absent-parent proof transition. It does
+   not provision missing configuration or repair arbitrary parents.
+6. The window grants one global writer owner and vetoes closure, also excluding
+   monitor confirmation. A direct non-daemon worker retains authority until the
+   helper child is drained, waited for and reaped, including overflow/transport
+   failure. Mutation has no hard total filesystem deadline and is never killed for
+   timeout/cancellation. Read-only snapshot (15 seconds) and preview children are
+   cancellable; generation/identity checks reject retired completions. Apply makes
+   the observation stale and requires Refresh before another explicit action.
+
+#### Edge Cases
+
+| Outcome | Meaning |
+| --- | --- |
+| `complete` | Desktop persistence plus runtime acknowledgments, or local lockscreen persistence plus updated cache link. Neither proves physical pixels. |
+| `saved-only` | Desktop mapping saved, but workspace not visible or runtime unavailable/unverified; no runtime apply claimed. |
+| `partial` | Persistence succeeded but runtime request(s) or lockscreen cache update failed. Inspect separate fields; no automatic rollback. |
+| `refused` | No configuration publication/runtime application reported; lock/cache-parent side effects may still exist after an explicit attempt. |
+| `uncertain` | Publication or runtime result cannot be verified; retain evidence and inspect/Refresh rather than infer failure or retry automatically. |
+
+Post-publication identity/visibility races and lost/malformed helper replies can
+be uncertain even when a write occurred. Lockscreen local-file and cache publication
+are separate, not atomic together. Safe route/source rechecks reduce stale writes,
+not hostile filesystem races. No automatic rollback, retry, repair or service start
+is provided. Runtime acknowledgments are helper/IPC evidence, not physical-pixel
+or lockscreen-rendering verification.
+
+Updated legacy renderer/helper writers share the same lock and fresh config reads.
+An already-running old daemon retains its old code and may not participate; it
+needs a separately approved restart/session transition. Source review does not
+establish installed API availability, daemon activation or acceptance. Scoped offline
+checks and follow-up reviews found no remaining material P1/P2 findings. The later
+full automated gate and installed local lockscreen Apply/persistence passed; see
+the [validation record](validation.md#backgrounds-installed-local-lockscreen-apply-passed)
+for evidence and qualifications. Desktop Apply, actual lockscreen rendering and
+owner acceptance remain pending. Deployment/restart authority remains separate.
+
+#### Example usage
+
+Enter Backgrounds, select an existing image and wait for preview, then explicitly
+select a writable workspace and inspect Saved/Effective/Visible on before
+**Apply to selected workspace**. Read the outcome and Refresh. To choose only this
+computer's lockscreen, select/preview an image and use the separate **Apply lockscreen
+for this computer** action, without requiring a workspace. These are unexecuted
+usage instructions, not live acceptance evidence.
+
+#### Backgrounds related files
+
+- [Native page](../hyprmod/pages/backgrounds.py), [client and DTOs](../hyprmod/core/backgrounds.py),
+  [isolated decoder](../hyprmod/core/background_preview.py), [window ownership](../hyprmod/window.py).
+- [Client tests](../tests/test_backgrounds.py), [preview tests](../tests/test_background_preview.py),
+  [GTK tests](../tests/test_backgrounds_page_gui.py), [opt-in helper contract](../tests/test_backgrounds_helper_contract.py).
+- Helper source: `/home/jdawson/.dotfiles/stow/linux/hyprland/.config/hypr/scripts/hypr-workspace-wallpaper`.
+  This sibling-repository path is machine-local, not a shipped app fallback.
+
+### Local lockscreen blur
+
+ATT-0008 adds a separate staged **Blur lockscreen background** switch and explicit
+**Apply blur for this computer** action inside Backgrounds. Default is Off.
+Blur Apply does not require an image/preview/workspace and never writes image
+preferences, cache links, desktop mappings or shared Hyprlock configuration.
+Image Apply never writes blur preferences. Both share the existing global writer
+owner, non-daemon lifetime and close veto, outside compositor Save/Pending/Undo.
+
+The selected local format is exactly `off\n` or `on\n` in
+`$XDG_CONFIG_HOME/hypr/lockscreen-blur.local` (`~/.config` fallback). Absence is
+unsaved default Off, not a saved choice. Explicit Off may create the local file.
+Like the existing image override, an ignored local leaf inside a safe Stow parent
+is supported; it must not be committed or distributed. Symlink leaves, hardlinks,
+unsafe routes and output/protected-source aliases refuse. Malformed preferences
+are observed as invalid and never automatically replaced. Existing safe config
+parents are required; read-only observation creates no parents or locks.
+
+#### Blur consumer
+
+Hyprlock v0.9.7 has no command-line option override. Its supported Hyprlang v0.6.8
+environment substitution/conditionals connect one authored fallback variable to
+the existing single background block. The companion `hypr-lock` wrapper clears
+inherited `ATTUNE_LOCKSCREEN_BLUR_PASSES`, obtains exactly `0` or `2` from the
+helper's read-only `lockscreen-blur-value` selector, exports the sanitized value
+and executes the normal Hyprlock command. Missing/old helpers, malformed output
+and unsafe/unreadable preferences retain zero with a diagnostic; normal locking
+must remain available. Direct Hyprlock without the wrapper uses the authored Off
+fallback unless its environment explicitly supplies the integration variable.
+
+Off selects zero passes. On selects the existing two-pass, size-seven preset,
+including its coupled noise/brightness/contrast/vibrancy processing. There is no
+synthetic effects preview, strength slider or general effects engine. Applying
+saves a preference for the next normal wrapper-based lock; it does not launch,
+unlock, reload or alter a running lockscreen or control services.
+
+#### Opt-in blur protocol
+
+Ordinary `api-v1 snapshot`, capabilities, requests and image results stay frozen.
+New operations are `api-v1 snapshot-lockscreen-blur` and
+`api-v1 apply-lockscreen-blur`; only the opt-in blur snapshot advertises
+`local-lockscreen-blur-v1`. Old-helper unsupported-command evidence disables only
+blur, never the working image controls. Other malformed/error responses remain
+errors, not assumed Off or fallback mutation authority.
+
+The exact blur snapshot fields are `protocol`, `version`, `kind`, `capabilities`,
+`config_root`, `cache_root`, `preference`, `saved`, `next_lock`, `origin`,
+`integration`, `blockers`, `warnings`. Protocol/version remain
+`hypr-workspace-wallpaper`/1; kind is `lockscreen-blur-snapshot`. `preference` is
+the existing `{status, proof, sha256}` FileState vocabulary. Saved/next-lock values
+are null or `off`/`on`; origin is `default`, `local` or `unknown`.
+
+Integration is exactly `{status, wrapper, config}`. Wrapper/config are FileStates
+bound to the actual installed `hypr/scripts/hypr-lock` and `hypr/hyprlock.conf`.
+Status is `ready`, `missing`, `unsupported`, `unsafe` or `unreadable`. The helper
+admits exact reviewed source hashes for this two-file consumer bundle, plus route
+proofs, rather than treating a marker or another background block as semantic
+proof. Customization requires an explicit integration review/update, not repair.
+This never reads/evaluates compositor main Lua or claims every lock route uses the
+wrapper. Ready+absent preference means saved null, next-lock Off, origin default;
+ready+valid means saved/next-lock agree with the local bytes and origin local.
+Invalid preference or unverified integration makes next-lock unknown and blocks
+Apply. UI labels say Saved, Expected at next normal lock and Staged, not applied,
+not currently rendered/effective pixels.
+
+The exact Apply request fields are `version`, `config_root`, `cache_root`, `value`,
+`expected_preference`, `expected_integration`. Value is `off`/`on`; expected fields
+are the original complete snapshot evidence, not refreshed write authority.
+Revalidate helper/environment identity and the complete immutable DTO before
+delegation. Under the existing wallpaper writer lock, recheck destination and
+consumer CAS, safe paths and aliases before allowed cache-lock parent transition,
+immediately before replacement and after publication. Only explicit Apply may
+perform the already-admitted safe cache-parent/lock creation. Source protection
+changes after replacement are uncertain, never a no-write refusal.
+
+The strict result fields are `protocol`, `version`, `kind`, `action`, `value`,
+`outcome`, `persistence`, `runtime`, `may_have_written`, `may_have_applied`,
+`error_code`, `message`. Kind/action are `lockscreen-blur-result`/`lockscreen-blur`.
+Outcomes are `saved-only`, `refused` or `uncertain`; persistence is `saved`,
+`unchanged` or `unknown` respectively. Runtime is always `not-attempted` and
+may-have-applied is false. Exit zero means verified saved-only, including a
+verified same-value no-op. There is no partial state for this single-output
+preference. Image results retain their existing partial semantics. Never kill a
+mutating child, retry, roll back or repair automatically; drain/wait/reap before
+releasing the shared owner. Every mutation attempt requires Refresh before
+another explicit Apply.
+
+Consumer-source changes affect future locks where dotfiles are stowed. They are
+not proof of installation, an invitation to restart the wallpaper daemon, or live
+acceptance. Source/offline validation and separately authorized live checks remain
+distinct. Implementation and the full automated gate passed; live blur checks and
+owner acceptance remain unverified. See the
+[qualified results](validation.md#lockscreen-blur-automated-gate-passed).
 
 ### Network existing-profile activation
 

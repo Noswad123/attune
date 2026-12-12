@@ -21,6 +21,25 @@ Historical upstream releases remain in [CHANGELOG.md](CHANGELOG.md).
 - General visual options: inner/outer gaps, border size, active/inactive border colors.
 - Decoration, animations, and bezier curves.
 - Monitor configuration with live preview confirmation.
+- **Appearance -> Backgrounds**: native existing-library selection, one selected-image
+  preview, workspace saved/effective/visible states and separate machine-local
+  lockscreen Apply. Explicit workspace selection is required; nothing is selected
+  by default. These actions are outside compositor drafts, Save, Pending and Undo.
+  Full automated checks, installed Backgrounds UI and local lockscreen
+  Apply/persistence passed. Desktop Apply, actual lockscreen rendering and owner
+  acceptance remain pending. Requires
+  the installed wallpaper helper's API v1; no picker/legacy-command fallback.
+  See the [Backgrounds contract](docs/architecture.md#native-backgrounds) and
+  [current validation evidence](docs/validation.md#backgrounds-installed-local-lockscreen-apply-passed).
+- **Lockscreen blur**: an Off-by-default staged switch and separate **Apply blur
+  for this computer** in Backgrounds. Saves a machine-local preference for the
+  next normal lock through the supported wrapper, without choosing an image or
+  altering desktop wallpaper. On uses the existing two-pass/size-seven preset,
+  including coupled color/noise effects. Requires the helper's optional blur
+  operations and reviewed wrapper/config integration; old helpers keep image
+  controls but show blur unavailable. Automated checks passed; live blur
+  acceptance remains unverified. See the [blur contract](docs/architecture.md#local-lockscreen-blur)
+  and [validation](docs/validation.md#lockscreen-blur-automated-gate-passed).
 - Network: **Devices -> Network** shows devices, configured profiles and cached
   nearby Wi-Fi with signal, security and connection state. **Connect** uses an
   existing profile; explicit **Scan** discovers nearby networks, and **Connect and
@@ -136,6 +155,52 @@ milestone. M0 live acceptance remains pending, requiring separate user confirmat
 See [ROADMAP.md](ROADMAP.md) and the short [manual checklist](docs/validation.md#manual-acceptance-checklist).
 
 ## API / Interfaces
+
+### Backgrounds
+
+Open **Appearance -> Backgrounds** to read existing wallpaper libraries and workspace
+mappings through `$XDG_CONFIG_HOME/hypr/scripts/hypr-workspace-wallpaper`
+(`~/.config` fallback). Entry, Refresh, image/workspace selection and preview are
+read-only. The image workflow uses only `api-v1 snapshot`, `api-v1 apply-desktop` and
+`api-v1 apply-lockscreen`; an unavailable/unsupported helper needs an explicit
+installation/update outside Attune, not an automatic repair.
+
+**Apply to selected workspace** lets the helper update only that mapping in shared
+`hypr/workspace-wallpapers.json`, preserving safe Stow links and unrelated keys.
+Saved, effective and observed visibility are separate facts, not displayed-pixel
+proof. **Apply lockscreen for this computer** instead writes
+`hypr/lockscreen-wallpaper.local` and the derived
+`$XDG_CACHE_HOME/hypr/lockscreen-wallpaper` symlink. It changes neither the shared
+lockscreen default nor host map and launches no lockscreen.
+
+Apply holds the global writer owner and close veto until the non-daemon worker
+has drained, waited for and reaped the helper child. It is not cancellable or
+timeout-killed; filesystem I/O has no hard total deadline. Read-only children are
+cancellable. Results distinguish complete, saved-only, partial, refused and
+uncertain, with persistence/runtime/cache evidence shown separately. Refresh is
+required before another explicit Apply; no automatic retry, rollback or repair.
+
+**Blur lockscreen background** is staged independently. **Apply blur for this
+computer** saves `off` or `on` in `$XDG_CONFIG_HOME/hypr/lockscreen-blur.local`
+(`~/.config` fallback), without requiring image selection or writing image/cache
+preferences. The supported lock wrapper consumes it at the next normal lock;
+Attune does not launch a lockscreen or change one already running. Refresh before
+another Apply. Off is the unsaved default; On uses two passes, size seven and the
+existing coupled color/noise processing. Normal Attune Apply never rewrites shared
+`hyprlock.conf`. Unsupported/changed consumer integration blocks blur rather than
+silently repairing configuration; image controls remain independent.
+
+There are no downloads/imports, library-directory edits, rotation, global-all-monitors
+action or theme engine. The updated legacy renderer shares the helper lock and
+fresh config reads, but an already-running old daemon requires a separately approved
+restart/session transition. Source/helper contract checks do not establish installed
+compatibility or live acceptance. The
+[full automated gate passed](docs/validation.md#backgrounds-full-automated-gate-passed),
+with recorded tool-version, warning and display qualifications. The later
+[installed local lockscreen check](docs/validation.md#backgrounds-installed-local-lockscreen-apply-passed)
+passed UI Apply and local persistence without launching a lockscreen. Desktop
+Apply, actual lockscreen rendering and owner acceptance remain pending; no waiver
+is claimed.
 
 ### Existing source shortcuts
 
@@ -496,58 +561,75 @@ nonzero without installing, uninstalling, downloading, or registering anything.
 
 Requirements: Python 3.12+, `uv`, GTK4, libadwaita, Cairo, GObject introspection
 development support, and Lua (`luac` or `lua` on PATH for save validation).
-PyGObject and pycairo are resolved by the project environment but need native
-libraries to build and run. On CachyOS/Arch, relevant native packages include
-`gtk4`, `libadwaita`, `cairo`, `gobject-introspection`, and `lua`.
+PyGObject and pycairo need native libraries; this CachyOS runtime uses the distro
+Python bindings through system site packages rather than building them with uv.
+Relevant native packages include `python-gobject`, `python-cairo`, `gtk4`,
+`libadwaita`, `cairo`, `gobject-introspection`, `lua` and `uv`.
 A running compatible Hyprland Lua session is needed for full live preview and
 persistent integration; offline operation cannot verify compositor behavior.
 
-From the checkout on this CachyOS machine:
+The user-approved persistent editable runtime and menu entry were installed on
+this machine on 2026-12-07 UTC. Launch **Attune** from the application menu or run:
 
 ```bash
-cd /home/jdawson/Projects/attune
-uv sync --python /usr/bin/python3
-uv run attune
+attune
 ```
 
-The project environment has already been created locally. To launch it without
-uv on PATH:
+The command is `~/.local/bin/attune`; its absolute interpreter points into
+`/home/jdawson/Projects/attune/.venv`. Keep the checkout and `.venv` at these paths:
+this is not a standalone or frozen release, and source edits take effect immediately.
+The environment entrypoint can also be launched directly:
 
 ```bash
 ~/Projects/attune/.venv/bin/attune
 ```
 
-To copy that development launcher into `~/.local/bin`:
+For first-time preparation on this CachyOS machine **only when `.venv` is absent**,
+with compatible distro-native Python/GI/Cairo/GTK/libadwaita already installed:
 
 ```bash
-make install
-attune
+cd /home/jdawson/Projects/attune
+/usr/bin/uv venv --system-site-packages --python /usr/bin/python3 --no-python-downloads .venv
 ```
 
-`make` and `make install-dev` do the same installation. This copies the console
-entrypoint, not a standalone application: keep this checkout and its `.venv` in
-place. Python source edits remain visible through the editable environment.
-Installation does not register a desktop entry or change Hyprland configuration.
-Override the destination with `make install BINDIR=/path/to/bin` if needed.
-
-If the environment has not been prepared, run `make build` first. This uses
-`uv sync --locked --python /usr/bin/python3`; `UV`, `PYTHON`, and `VENV` are
-overridable. With the temporary uv executable available here:
+Do not recreate an existing environment blindly. For this runtime's dependency
+updates, retain the native-binding exclusions:
 
 ```bash
-make build UV=/tmp/opencode/uv/uv
+cd /home/jdawson/Projects/attune
+/usr/bin/uv sync --locked --no-dev --no-install-package pygobject --no-install-package pycairo --no-python-downloads --reinstall-package attune
 make install
 ```
 
-Use the system interpreter through a uv-managed project environment, not a system
-`pip` installation. The `uv` currently available for this machine's setup is
-temporary at `/tmp/opencode/uv/uv`, not a permanent installation. If `uv` is not on
-PATH, substitute that absolute path in both commands while it exists. Arrange a
-permanent uv installation separately if desired; this project does not bootstrap it.
+The distro bindings satisfy project minima, not lock-exact PyGObject/pycairo
+versions. Launch `attune` directly, not default `uv run attune` or an unqualified
+sync that could resynchronize those bindings. No custom library/typelib paths,
+downloaded Python or global pip install are needed. The general `make build`
+default remains available for other environments; it does not encode these local
+native exceptions. `make`/`make install-dev` also copy the entrypoint; `BINDIR`,
+`UV`, `PYTHON` and `VENV` remain overridable as applicable.
 
-Normal launch does not register a launcher. The entrypoint retains explicit
-`--install` / `--uninstall` desktop-integration actions for deliberate use, but
-they are not part of this local-source workflow. There is no profile command.
+Menu registration is a separate deliberate action, already completed here after
+ownership/absence preflight for the three XDG assets:
+
+```bash
+PATH=/home/jdawson/.local/bin:/usr/bin:/bin /home/jdawson/.local/bin/attune --install
+```
+
+It installs desktop/metainfo/icon assets for `io.github.jdawson.Attune`, with
+desktop Exec `/home/jdawson/.local/bin/attune` and `Terminal=false`. It does not
+change Hyprland configuration. Review ownership before repeating registration,
+which can overwrite these assets. Existing Waybar local-bin lookup can discover
+the command by inspection; its launch action was not exercised.
+
+Installation checks and guarded update/removal policy are recorded in
+[persistent runtime validation](docs/validation.md#persistent-runtime-and-launcher-installation).
+The private machine-local manifest is `~/.local/state/attune-runtime/installation.json`.
+Request manifest-based guarded removal rather than blindly running `--uninstall`
+or deleting the environment: compare device/inode/hash evidence and review unknown
+files, including later bytecode. Preserve later edits, user configuration, distro
+packages and shared caches. `--uninstall` only removes the three XDG assets, is not
+ownership-aware and does not remove the command/runtime. There is no profile command.
 
 ### Read-only Health
 
@@ -882,6 +964,22 @@ to `~/.config/hypr/attune.lua`. Settings does not offer path editing.
   Do not strip the checks or paste hand-authored Lua into a generated file.
 
 ## Example usage
+
+### Select an existing background
+
+1. Enter **Appearance -> Backgrounds** or Refresh. Select an existing library image
+   and wait for its bounded preview. This stages a selection, not an editor draft.
+2. Explicitly select a writable workspace. Inspect its helper key, Saved, Effective
+   and Visible on labels, then choose **Apply to selected workspace** only if intended.
+   A nonvisible workspace can be saved without a runtime apply.
+3. Inspect the separate outcome/evidence fields, then Refresh before any further
+   Apply. Runtime acknowledgment does not verify physical pixels.
+4. To change only this computer's lockscreen, select/preview an image after Refresh
+   and use **Apply lockscreen for this computer** instead. No workspace selection
+   is required for that separate action and no lockscreen is launched.
+
+These are usage instructions, not a report of executed acceptance checks. See
+[related implementation files](docs/architecture.md#backgrounds-related-files).
 
 ### First Input save, then optional manual loading
 

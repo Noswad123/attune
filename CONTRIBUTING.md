@@ -17,23 +17,31 @@ libcairo2-dev libgirepository-2.0-dev libgtk-4-dev libadwaita-1-dev gir1.2-gnome
 ```
 
 CI also installs `lua5.4` and uses `xvfb` for tests. On CachyOS/Arch, relevant
-native packages include `gtk4`, `libadwaita`, `cairo`, `gobject-introspection`,
-and `lua`. See the README for the temporary `/tmp/opencode/uv/uv` executable
-when uv is not on PATH; it is not permanently installed.
+native packages include `python-gobject`, `python-cairo`, `gtk4`, `libadwaita`,
+`cairo`, `gobject-introspection`, `lua` and `uv`.
 
-For this CachyOS checkout:
+This CachyOS checkout has a persistent editable `.venv` using distro GI/Cairo
+through system site packages. Use the [README setup](README.md#local-source-setup-and-launch)
+for first-time creation only if the environment is absent. Runtime dependency
+updates preserve the native exclusions:
 
 ```bash
 cd /home/jdawson/Projects/attune
-uv sync --python /usr/bin/python3
-uv run attune
+/usr/bin/uv sync --locked --no-dev --no-install-package pygobject --no-install-package pycairo --no-python-downloads --reinstall-package attune
+make install
+attune
 ```
 
 Requires Python 3.12+ and a running Hyprland instance for full manual testing.
 
-Use uv's project environment, not system `pip`. Selecting `/usr/bin/python3`
-with uv on this machine is intentional. Do not use the disabled `install.sh`,
-the upstream curl installer, or launcher registration as part of normal setup.
+Use uv's project environment, not system `pip`. Distro bindings satisfy minima,
+not lock-exact versions; default `uv run`/sync may resynchronize them, so launch
+the installed command directly. This `--no-dev` runtime is not a provisioned CI/test
+environment. Do not recreate it merely to run contributor checks. Selecting
+`/usr/bin/python3` is intentional; no custom library/typelib paths are needed.
+Do not use the disabled `install.sh` or upstream curl installer. The separately
+user-approved menu registration is installed; `make install` alone only copies the
+command. See [installation evidence and guarded removal](docs/validation.md#persistent-runtime-and-launcher-installation).
 
 ## Before submitting a PR
 
@@ -92,6 +100,22 @@ may be a test fixture. Local `NM.SimpleConnection`/GLib serialization fixtures a
 bus-free. Full-window tests also replace the service. Optional NM loading must not
 break startup when its namespace is missing. Disconnect signal handlers with
 `handler_disconnect`, never `NM.Device.disconnect`, which is a network action.
+Backgrounds coverage lives in `tests/test_backgrounds.py`,
+`tests/test_background_preview.py`, `tests/test_backgrounds_page_gui.py` and the
+opt-in `tests/test_backgrounds_helper_contract.py`. Mock helper/IPC actions in GUI
+tests. The cross-repository contract takes an explicitly selected helper source
+through `ATTUNE_WALLPAPER_HELPER_SOURCE`, copies it into isolated HOME/XDG fixtures
+and guards external commands. Never point tests at live wallpaper configuration,
+the renderer, lockscreen or services. Keep final results in the
+[validation record](docs/validation.md#backgrounds-full-automated-gate-passed).
+Installed Backgrounds UI and local lockscreen Apply/persistence passed. Desktop
+Apply, actual lockscreen rendering and owner acceptance remain pending.
+See the [live checkpoint](docs/validation.md#backgrounds-installed-local-lockscreen-apply-passed).
+The full automated gate passed with the recorded tool-version, warning and display
+qualifications; it does not establish live acceptance or waive future checks.
+The later ATT-0008 blur gate also passed; keep its results separate from the
+earlier image-only live checks. See the
+[blur validation](docs/validation.md#lockscreen-blur-automated-gate-passed).
 For M3.6a's separate opt-in recovery widgets, use the same Broadway environment
 with `tests/test_scope_recovery_gui.py` and `tests/test_pair_editor_gui.py`. Also run
 `tests/test_managed_bindings_gui.py`, `tests/test_keybindings_workflow_gui.py`
@@ -159,6 +183,42 @@ Things to avoid:
 
 ## Scope
 
+- Native **Appearance -> Backgrounds**: installed UI and local lockscreen
+  Apply/persistence passed; desktop Apply, lockscreen rendering and owner acceptance
+  remain pending. Keep the existing-library catalog,
+  explicit workspace selection (no default target), saved/effective/visible labels,
+  one bounded isolated selected-image preview off GTK and separate machine-local
+  lockscreen Apply. No downloads/import, directory editing, rotation, global-all-
+  monitors action, theme engine or legacy picker fallback. Workspace wallpaper
+  mapping is the narrow exception, not a general workspace editor.
+- Image selection uses only the installed helper's `api-v1 snapshot`, `apply-desktop` and
+  `apply-lockscreen` operations. The helper is the sole configuration writer for
+  this workflow; Attune never writes shared `workspace-wallpapers.json` directly.
+  Preserve safe Stow routes and unrelated keys. Lockscreen Apply writes only the
+  local `hypr/lockscreen-wallpaper.local` override and derived cache symlink, not
+  shared defaults/host mappings. Snapshot is read-only and creates no parents or
+  locks; safe parent creation is limited to explicit Apply's helper-owned cache
+  transition, not general provisioning/repair.
+- ATT-0008 explicitly adds the separate optional `snapshot-lockscreen-blur` and
+  `apply-lockscreen-blur` API-v1 operations, without extending ordinary image
+  snapshots or capabilities. Keep one ignored machine-local `lockscreen-blur.local`
+  preference, separate explicit staged Apply, no image dependency and the shared
+  owner/close veto. The companion authors the wrapper/config variable integration;
+  Attune never rewrites shared lockscreen configuration. Require reviewed consumer
+  proof, default Off and honest next-normal-lock labels. See the
+  [blur contract](docs/architecture.md#local-lockscreen-blur).
+- Keep Backgrounds outside compositor drafts/Save/Pending/Undo while sharing one
+  global writer owner and close veto. Mutators run on an owned non-daemon worker:
+  never kill the helper for timeout, cancellation, overflow or transport failure;
+  drain/wait/reap before releasing ownership. Read-only children are cancellable.
+  Recheck CAS route/path/source identity, image/workspace identity and helper/
+  environment freshness. Preserve distinct saved-only, partial, refused and
+  uncertain outcomes; acknowledgments are not physical-pixel proof. Require
+  Refresh and another explicit action, never automatic retry/rollback/repair or
+  service control. Updated legacy renderer source shares lock/fresh reads, but an
+  already-running old daemon still needs separately approved restart/session
+  transition. Source edits and offline checks do not authorize deployment or prove
+  installed acceptance. See the [Backgrounds contract](docs/architecture.md#native-backgrounds).
 - The user selected native Network observation and activation of existing
   standalone Ethernet/infrastructure Wi-Fi profiles, without an extra Attune
   password-verification step. Normal system authorization/desktop secret-agent

@@ -5,6 +5,576 @@ M0 checks in [ROADMAP.md](../ROADMAP.md) remain pending explicit manual acceptan
 
 ## Current status
 
+### Lockscreen blur: automated gate passed
+
+On **2026-12-12 UTC**, ATT-0008's staged Off-by-default switch and separate
+**Apply blur for this computer** were implemented against Attune `6637844` plus
+the existing uncommitted Backgrounds work. The companion helper/wrapper/config
+source bundle was updated together. See the
+[blur contract](architecture.md#local-lockscreen-blur) for the opt-in protocol,
+machine-local file, independent image/blur actions and next-normal-lock boundary.
+
+Final required checks used the checkout's absolute `.venv/bin/python` and cached
+development tools, without synchronizing or changing the persistent runtime:
+
+| Check | Result | Wall time |
+| --- | --- | --- |
+| Ruff 0.15.13 `check --fix hyprmod/ tests/` | Passed; no changes | 0.03 s |
+| Ruff 0.15.13 `format hyprmod/ tests/` | 238 files unchanged | 0.07 s |
+| Pyright 1.1.414 `hyprmod/ tests/` | 0 errors, 229 GI warnings; 238 files | 14.54 s |
+| Full `pytest tests/ -v` | 5,625 passed, 879 skipped, 164 warnings | 2,308.04 s |
+| Five opt-in Broadway suites | 356 passed, 2 skipped, 804 warnings | 16.59 s |
+| Selected copied-helper contract | 1 passed | 3.82 s |
+
+This full-suite result is one intact run, not combined partial/focused totals.
+The full suite left GUI/helper opt-ins unset, used no added exclusions and stayed
+within its 3,600-second budget. Pytest reported **2,306.70 seconds** for the full
+suite, **15.50 seconds** for the GUI run and **2.96 seconds** for the contract;
+Pyright reported **14.19 seconds** analysis time. Total gate wall time including
+preparation was **2,345.11 seconds**. All commands exited zero.
+
+The GUI files were `test_backgrounds_page_gui.py`, `test_gui_smoke.py`,
+`test_network_page_gui.py`, `test_audio_page_gui.py` and
+`test_bluetooth_page_gui.py`, with `ATTUNE_GUI_SMOKE=1`. The separate contract
+explicitly selected the companion helper through `ATTUNE_WALLPAPER_HELPER_SOURCE`.
+It copied that source and the adjacent reviewed wrapper/config into isolated
+fixtures with guarded external commands, not live configuration. This covers
+blur On/Off, image/blur file independence and safe Stow routes; it is not a live
+preference write or every opt-in GTK suite.
+
+Separate final Dotfiles regressions passed: **69 helper API tests, 4 wrapper tests
+and 22 legacy helper tests**, plus shell syntax and whitespace checks. The native
+Hyprlang **0.6.8** probe parsed the actual authored config offline with one
+background block and retained size seven. Unset/`0`/`2`/`0`/unset environment
+values yielded zero/zero/two/zero/zero passes. It registers parser values only,
+does not execute config commands, and launches no lockscreen. Wrapper/config
+fingerprints matched the helper's reviewed allowlist. This is consumer-parser
+evidence, not installed rendering or assurance about every lock route.
+
+Independent review's three P2 findings were fixed before this final gate:
+impossible no-write success acknowledgments now become uncertain; post-publication
+FD/lock cleanup errors cannot claim no-write refusal; consumer readiness requires
+executable access through the actual wrapper route. Focused regressions and
+follow-up review found no remaining material P1/P2 issues. The contributor
+self-review checklist and `git diff --check` passed.
+
+Tools were Python **3.14.10**, pytest **9.0.3**, Ruff **0.15.13**, Pyright
+**1.1.414**, PyGObject **3.58.1**, Cairo **1.29.2** and GI stubs **2.17.0**.
+Python archives were checked against `uv.lock`; the cached npm archive was
+SHA-512 content-address verified. Pyright 1.1.414 is **not lock-exact 1.1.409**;
+all 229 warnings were GI `reportMissingModuleSource`. Pytest retains GdkPixbuf,
+GTK, Gio and asyncio deprecation warnings. These are not warning-free results.
+
+Process HOME, all XDG/runtime/temp paths, pytest/Ruff caches and test/build outputs
+were redirected before Python startup into unique verified disk-backed
+`~/.cache/agent-test-runs` directories. Final GTK runs used activation-disabled
+private D-Bus/Broadway rather than unavailable Xvfb; host compositor/system-bus/
+audio endpoints were unavailable. An early focused private-bus run permitted
+private portal activation; those children exited before the final guarded run.
+Existing Nix tests could fetch GitHub archives, so the full run was not network-
+disabled. Output capture retained a bounded 1 MiB tail per command. Short temporary
+paths kept the Unix socket fixture pathname at 88 bytes, below the 108-byte limit.
+
+Ruff changed no source. Final gate hashes confirmed app/tests/config/lockfile and
+selected companion source bytes unchanged throughout validation. No live blur
+preference was written, app or lockscreen launched, compositor IPC sent, services
+changed, dependencies installed, or commits/pushes made. Consumer source is in
+stowed dotfiles, so its edits affect future normal locks; no separate deployment
+or live acceptance is inferred. No blur preference ships with that source.
+
+Owned children were stopped/reaped and fixture permissions restored before exact
+run-directory removal. An early helper-fixture cleanup trap was corrected and its
+exact leftover directory removed. Final independent checks found `agent-test-runs`
+empty; shared caches and session history were preserved.
+
+**Implementation and offline validation passed. Live blur On/Off, installed GUI
+behavior and rendered lockscreen acceptance remain unverified. ATT-0008 remains
+in progress for owner acceptance.** Earlier ATT-0007 image-only live evidence does
+not establish any of these blur results.
+
+### Backgrounds: installed local lockscreen Apply passed
+
+On **2026-12-12, 05:41:57–05:42:02 UTC**, the owner authorized the local
+lockscreen check and unlocked Megatron after an earlier preflight stopped for
+an active `hyprlock`. Fresh checks before launch, immediately before Apply and
+after closure found session 3 active/unlocked and no `hyprlock` process. No lock
+was bypassed and no inhibitor or service change was made.
+
+The installed editable `.venv/bin/python -B` used real HOME/XDG paths and the
+verified Wayland session. Normal `HyprModApp` registration was nonremote, with
+application ID `io.github.jdawson.Attune`; normal startup opened the legacy-clear
+editor. The driver clicked the actual onboarding Continue button, selected the
+Backgrounds sidebar row and activated the unique existing-image row for:
+
+```text
+/home/jdawson/.dotfiles/stow/linux/wallpapers/.local/share/wallpapers/refresh.png
+```
+
+This was already the effective shared lockscreen image, not a new visual choice.
+Its preview was ready with an **810 x 540** paintable and a mapped/visible picture.
+At **05:42:01.051619 UTC**, the driver clicked the actual mapped, visible, sensitive
+**Apply lockscreen for this computer** button exactly once. No production methods
+were replaced and no backend Apply was called directly. Widget signals exercised
+real GTK callbacks, not physical mouse input or pixel inspection.
+
+The terminal UI result, captured before Refresh, was:
+
+```text
+complete: Local lockscreen selection and cache link saved; no lock launched.
+Persistence: saved; runtime: not-attempted; cache: updated.
+Monitors: none reported.
+May have written: True; may have applied: False. Acknowledgment is not displayed-pixel verification.
+Refresh before another Apply.
+```
+
+One explicit Refresh completed successfully. The local override changed from
+**absent to valid**, containing the selected absolute path plus a newline.
+Effective image was unchanged, with origin **shared -> local**. The cache link was
+valid before/after and resolved to that same image. This deliberately pins the
+machine-local choice instead of inheriting future shared-default changes; the
+override/cache result was retained, not automatically rolled back. Staging cleared
+to `No image staged.` Workspace remained unselected at index 0 and desktop Apply
+disabled at every recorded checkpoint. The editor remained clean/unlocked, with
+no writer owner after Apply; Audio and Network snapshots remained unobserved.
+
+Captured integrity matched before/after for shared wallpaper configuration,
+installed helper, selected image, fixed owned-output/source paths, authored-main
+metadata, repository status/diff and Python source hashes. Authored main Lua was
+not read. Shared configuration SHA-256 remained
+`b09b8b59cd1d9738b527e334a2233fcc63a1764e161196d0ef9cee7248cedd07`.
+The registry check used `registry.json`, not the actual `installation.json`, so it
+does **not** independently establish registry integrity. Wallpaper daemon
+**2099779**, renderer **1343** and their start times were unchanged; Hyprland
+remained **1290**. No desktop Apply, compositor Save, lockscreen launch, daemon/
+renderer/service restart, install, application-code edit, test rerun, commit or
+push occurred. The earlier qualified full automated gate remains separate.
+
+Attune closed through normal `window.close()`, exited **0**, and reported no
+windows with only `MainThread` remaining. The supervisor reaped it; follow-up
+checks found no owned runner/supervisor/preview/API-helper processes. The unique
+disk-backed diagnostic directory was removed and `agent-test-runs` was empty.
+
+**Installed Backgrounds UI and local lockscreen Apply/persistence passed for this
+machine and image. Desktop Apply, actual next-lockscreen rendering/pixels and
+owner acceptance remain pending; ATT-0007 remains in progress.**
+
+### Backgrounds: full automated gate passed
+
+Recorded on **2026-12-09 UTC**, against Attune `6637844` plus the current
+uncommitted Backgrounds changes. The four required contributor checks passed,
+using direct cached tools rather than `uv run` so the installed editable runtime
+and its distro GI/Cairo bindings were not resynchronized:
+
+| Check | Result | Wall time |
+| --- | --- | --- |
+| Ruff 0.15.13 `check --fix hyprmod/ tests/` | Passed; no changes | 0.03 s |
+| Ruff 0.15.13 `format hyprmod/ tests/` | 238 files unchanged | 0.07 s |
+| Pyright 1.1.414 `hyprmod/ tests/` | 0 errors, 229 GI warnings; 238 files | 14.49 s |
+| Full `pytest tests/ -v` | 5,543 passed, 853 skipped, 127 warnings | 1,865.47 s |
+| Five opt-in Broadway suites | 330 passed, 2 skipped, 768 warnings | 14.04 s |
+
+Pytest-reported execution times were **1,864.23 seconds** for the full suite and
+**13.06 seconds** for the GUI run; the table reports supervising wall times.
+
+The full suite was one intact run, with no selection filters or added exclusions.
+`ATTUNE_GUI_SMOKE` and `ATTUNE_WALLPAPER_HELPER_SOURCE` were unset for it; the
+helper contract and opt-in GUI tests remained skipped, not passed. The separate
+GUI run enabled `ATTUNE_GUI_SMOKE=1` for `test_backgrounds_page_gui.py`,
+`test_gui_smoke.py`, `test_network_page_gui.py`, `test_audio_page_gui.py` and
+`test_bluetooth_page_gui.py`. These five suites are not every opt-in GUI suite.
+Independent source review found no actionable P1/P2 findings, and the contributor
+self-review checklist found no material issue. `git diff --check` passed.
+
+The commands used the checkout's absolute `.venv/bin/python`, pytest 9.0.3,
+Python 3.14.10, PyGObject 3.58.1, Cairo 1.29.2 and GI stubs 2.17.0. Cached Python
+archives were hash-verified against `uv.lock`; the cached npm Pyright archive was
+verified against its SHA-512 content address. Pyright **1.1.414 is not lock-exact
+1.1.409**. Its 229 `reportMissingModuleSource` GI warnings remain; pytest also
+reports GdkPixbuf, GTK, Gio and asyncio deprecations. This is not warning-free
+validation. Private Broadway replaced unavailable CI Xvfb.
+
+The final full-suite and GUI invocations used `--basetemp="$RUN/p"` and
+`--basetemp="$RUN/g"`, respectively, with separate run-owned pytest caches,
+`-o faulthandler_timeout=300 --durations=30`. The full-suite budget was 3,600
+seconds; no timeout occurred. Pyright used the normal project configuration:
+
+```bash
+/usr/bin/node "$RUN/tools/pyright/package/index.js" \
+  --pythonpath /home/jdawson/Projects/attune/.venv/bin/python \
+  --outputjson hyprmod/ tests/
+```
+
+Two earlier validation-harness failures were resolved without application edits:
+
+- An initial full run had 5,542 passed, 853 skipped and one failure because the
+  Unix socket fixture path exceeded the platform limit. The failed test passed
+  with a shorter temporary path; the entire suite was then rerun successfully.
+  The final socket path was checked at 87 bytes, below the 108-byte limit.
+- An overly broad temporary Pyright `stubPath` selected runtime
+  `typing_extensions.py` instead of bundled type stubs, producing 183 errors.
+  A minimal diagnostic reproduced all 183 errors. Removing that override restored
+  zero errors, without suppression or application changes.
+
+Process HOME, every XDG path, TMPDIR, caches and test outputs were isolated before
+Python startup in unique verified disk-backed `~/.cache/agent-test-runs` storage.
+Private D-Bus/Broadway were used; host display, compositor, system-bus and audio
+endpoints were unavailable. Existing Nix-pin tests could fetch GitHub archives;
+this was not a network-disabled run. Captured output was bounded to a 1 MiB tail
+per command, retaining terminal summaries rather than the entire full-suite log.
+
+Ruff and validation changed no repository file contents. No persistent runtime
+update, installation, live helper, compositor, audio, NetworkManager or host-service
+action occurred. All owned children were stopped/reaped; restrictive fixture
+permissions were restored before exact run-directory removal. A final check found
+`agent-test-runs` empty. Shared caches and session history were preserved.
+
+**The automated gate is complete. Live desktop/lockscreen Apply, installed-runtime
+GUI acceptance, actual wallpaper pixels and owner acceptance remain pending.**
+No live image/workspace was chosen, no Apply was performed, and ATT-0007 remains
+in progress. Earlier scoped records below retain their original full-suite
+qualifications as history; this new run supersedes only the outstanding automated
+gate, not the live acceptance boundary.
+
+### Backgrounds: scoped checks passed
+
+The selected increment adds native Appearance -> Backgrounds for existing-library
+images, an isolated selected-image preview, explicit workspace mapping Apply and
+a separate machine-local lockscreen Apply. The helper remains the sole writer;
+these actions do not enter compositor drafts, Save, Pending or Undo. See the
+[Backgrounds contract](architecture.md#native-backgrounds) for effect boundaries.
+
+Final checks used a disposable snapshot of Attune `6637844` plus the local
+Backgrounds changes and a targeted copy of the companion Dotfiles helper/tests:
+
+- Locked/hash-verified **Ruff 0.15.13** check passed; format left **238 files
+  unchanged**. No formatter/linter changes were needed in the final snapshot.
+- Cached npm **Pyright 1.1.414** analyzed **238 files**, with **0 errors and 229 GI
+  warnings**. This is not warning-free or lock-exact Pyright 1.1.409 validation.
+- `pytest tests/test_backgrounds.py tests/test_background_preview.py
+  tests/test_backgrounds_helper_contract.py tests/test_focused_ui.py
+  tests/test_focused_window.py -q -ra --tb=short`: **209 passed, 1 warning in
+  2.97 seconds**. The real helper/client contract was explicitly enabled using
+  `ATTUNE_WALLPAPER_HELPER_SOURCE` pointing only to the copied helper. It exercised
+  fixture-installed API v1, selected-image decoding, desktop saved-only publication,
+  stale-CAS refusal, Stow preservation and separate local lockscreen/cache writes.
+- Five opt-in Broadway files (`test_backgrounds_page_gui.py`, `test_gui_smoke.py`,
+  `test_network_page_gui.py`, `test_audio_page_gui.py`, `test_bluetooth_page_gui.py`):
+  **330 passed, 2 skipped, 769 warnings in 13.30 seconds**. Existing restoration
+  skips and Python/GI/GTK deprecations remain; this is not every GUI suite.
+- Standalone copied Dotfiles suites: **22 legacy wallpaper tests**, **45 API tests**
+  and **24 Waybar settings-menu tests passed**. All service/IPC actions were mocked
+  or guarded. Expected fake service-failure messages are not workstation events.
+- The historical full suite was **not rerun for this increment**. These results are
+  scoped evidence, not a full-suite pass or extension of an earlier waiver.
+- Final independent helper and app source reviews found no remaining material
+  P1/P2 findings after the corrections below. They do not establish live acceptance.
+
+Initial isolated checks found constructor/type-narrowing and formatting errors,
+an auto-selected GTK workspace, an escaping injected widget-cleanup exception and
+test fixtures that observed environment identity before pytest changed its test
+phase. Constructors now use explicit fields, workspace selection starts at a
+non-target placeholder, and owner retirement is independent of fallible widget
+cleanup. Apply tests observe in the call phase; production helper/environment
+freshness checks were not weakened. Preview tests compare before/after fixture
+inventory rather than ignoring the isolated HOME safety tree.
+
+Safety review also corrected stale legacy-renderer reads, workspace name/ID
+collisions, protected-output aliases and stale automatic-repair overwrites. The
+updated renderer reloads under the shared writer lock. App transport supervision
+prepares resources before delegation and never kills a publishing child. Fallback
+draining retains ownership until successful wait/reaping, then independently bounds
+ancillary close retries. Persistent post-reap or no-spawn cleanup failures no
+longer strand the global owner; delegated cleanup faults remain uncertain. Tests
+cover persistent and transient close faults alongside still-live publisher lifetime.
+
+Validation reused cached locked Python packages, default GI stub variants, system
+Python 3.14.10/GI 3.58.1/Cairo 1.29.2/GTK 4.24 and signature-verified native
+libadwaita 1.10/ministream unpacked only into temporary runs. `uv` remained
+unavailable; direct tools are qualified equivalents, not a successful `uv sync`
+or checkout environment installation. No dependencies were downloaded.
+
+Each attempt used unique verified disk-backed `~/.cache/agent-test-runs` HOME/XDG,
+TMPDIR, cache, native and test outputs, with private DBus/Broadway pathname sockets
+and disabled host compositor/system-bus/audio endpoints. External-command and
+hardcoded daemon-log guards were not triggered in the final run. Owned children
+were stopped/reaped before exact run-directory removal on every attempt; the
+temporary validation runner was removed afterward. Shared caches and session
+history were preserved.
+
+During those offline runs, no live wallpaper/image/configuration query, wallpaper
+Apply, lockscreen launch, service restart, system installation, commit or push was
+performed. Source/helper
+contract checks do not prove installed API compatibility. An already-running old
+wallpaper daemon retains its old code and needs a separately approved restart or
+session transition before claiming coordination with Native Apply. Real renderer,
+monitor-race, lockscreen and installed UI acceptance remain unverified and require
+separate operator-approved checks.
+
+### Backgrounds: approved live preflight and helper refresh
+
+On **2026-12-07 UTC**, the owner explicitly approved a disposable Attune runtime
+and refresh of only the wallpaper helper daemon, including reapplication of existing
+workspace mappings. This did not authorize new image choices, mapping/local override
+edits, lockscreen launch, renderer/compositor restart or permanent installation.
+This record supplements, rather than replaces, the scoped offline evidence above.
+
+The temporary runtime used hash-verified locked wheels, system Python/GI/Cairo/GTK
+and signature-verified cached libadwaita/ministream libraries. `uv` remained
+unavailable; no dependencies were downloaded, system packages installed, or public
+launcher registered. `HyprModApp()` constructed successfully without registration
+or a window. Actual `backgrounds.observe()` through the installed helper reported:
+
+- **12 library images, seven workspaces and seven configured/effective mappings**,
+  with one observed visible workspace; no catalog truncation.
+- Config `valid`, local override `absent`, derived cache link `valid`, runtime
+  `observed`, three capabilities and no desktop/lockscreen blockers. These are
+  observation-time facts, not ongoing availability or rendering guarantees.
+- The existing visible workspace's effective PNG was **1,978,071 bytes** and
+  **1536 x 1024**. Actual bounded `backgrounds.preview()` succeeded twice,
+  producing **810 x 540** previews with production limits unchanged.
+
+The initial probe incorrectly inherited a 256 KiB `RLIMIT_FSIZE` intended to cap
+logs. That restriction reproducibly caused `preview-unavailable`; bounded pipe
+capture instead allowed normal previews. The precise decoder-internal failure
+under the inherited limit was not exposed. No application code or production
+memory/time/image limits were loosened. A traced diagnostic child hit its own
+five-second deadline and was stopped/reaped; that is not evidence of an
+uninstrumented production timeout.
+
+Session metadata reported `LockedHint=no`, but hyprlock PID **3544428** remained
+present. The probe conservatively treated the session as locked: no unlock,
+`App.run()`, Backgrounds window/navigation or physical-pixel check occurred.
+Backend observation/preview and app construction are not live GTK acceptance.
+
+For the separately approved helper refresh:
+
+1. Fresh source/hash, process identity, protected route/content, snapshot and
+   existing effective-image checks passed before any stop request. Two earlier
+   guard failures were pre-stop only: overbroad process discovery encountered an
+   unrelated restricted process, and Hyprland's initial `/proc` environment did
+   not include session variables it added later. Discovery was narrowed and the
+   helper context bound to the authorized live session, without privilege changes.
+2. The old helper, PID **1352**, exited cleanly after pidfd-targeted `SIGTERM`.
+   No broad process kill or forced termination was used. Its first replacement
+   request used legacy `hyprctl dispatch exec` and was unacknowledged; the exact
+   response was not retained. Later observation confirmed no helper existed.
+3. After local installed Lua API/schema verification, one reviewed **start-only**
+   recovery used `hyprctl eval` with `hl.exec_cmd(...)`. The replacement,
+   PID **2099779**, was observed as the sole helper, parented by the existing
+   Hyprland PID **1290**, running `/usr/bin/python3 -B` with the installed script.
+   The eval exited zero; process lifetime/identity was checked independently of
+   response spelling. A subsequent process check confirmed it remained running.
+   A post-refresh API snapshot again reported observed runtime, valid config/cache,
+   no Apply blockers and the unchanged shared-config hash below.
+
+Installed helper SHA-256 before/after was
+`5ada99e061b2d0a8c29fce4aa7d3f7b78ee0685a1d1a8cbcb9f10ac8fe54009a`.
+Shared config SHA-256 remained
+`b09b8b59cd1d9738b527e334a2233fcc63a1764e161196d0ef9cee7248cedd07`;
+full protected route/content proofs also remained equal for shared config, local
+override, cache link and helper. Hyprland **1290**, Hyprpaper **1343** and hyprlock
+**3544428** retained their original identities. No service unit was started,
+changed or restarted. The replacement is intentional persistent session state,
+not a disposable test child; it was not killed during artifact cleanup.
+
+This closes the stale-daemon refresh prerequisite for this machine at this
+checkpoint. It establishes updated-source/process evidence, **not measured runtime
+lock acquisition, wallpaper IPC acknowledgments or physical pixels**. No Attune
+Apply/Save, new wallpaper selection, mapping/local override edit, lockscreen launch,
+live audio/network operation, compositor reload, commit or push occurred. User
+acceptance and live UI/Apply/lockscreen behavior remain pending.
+
+All disposable runtime/diagnostic children were stopped/reaped before exact
+disk-backed run-directory removal. The venvs, unpacked native libraries, bounded
+logs and temporary operation runners were removed; shared package caches and
+session history were preserved. No public `attune` launcher or persistent app
+environment was installed. Application code was unchanged during these live
+checks; no new full-suite run or extension of a historical waiver is claimed.
+
+### Backgrounds: preview reliability and live window checkpoint
+
+This checkpoint follows the approved helper refresh above. After the owner unlocked
+the session, normal `HyprModApp` registration produced a mapped, visible window.
+Backgrounds showed **12 images, seven mappings, zero blockers**, literal catalog
+rows and no implicitly selected workspace. This is pre-fix window/catalog evidence,
+not physical-pixel verification or acceptance of the current preview fix.
+
+Two earlier attempts failed in the disposable harness: isolated Python workers
+could not import the application through inherited `PYTHONPATH` under `-I`, so the
+owned venv received a `.pth` entry; an unsupported `OnboardingDialog.response` call
+then prevented normal closure. The latter attempt reached its 60-second parent
+deadline and its owned process tree was stopped/reaped. Using the actual Continue
+button and hardened shutdown corrected the harness without application/configuration
+changes. Protected integrity checks remained unchanged through those failures.
+
+The mapped-window attempt hit the production five-second preview deadline once for
+the existing effective PNG. A controlled pre-fix comparison then succeeded headless
+in **3.932 seconds** and through the UI in **4.051 seconds** for the same
+**1,978,071-byte, 1536 x 1024 PNG**, producing **810 x 540** previews. The decoder
+used about three seconds CPU, one thread and 40 MB RSS, without child processes or
+environment changes. These successful attempts do not negate the observed timeout.
+
+Source inspection identified one-byte GI writes until dimensions were announced
+as a leading overhead bottleneck; the actual callback offset was not measured.
+The narrow fix feeds **1,024 bytes before size notification and 4,096 afterward**,
+keeps rejection sticky and checks rejection immediately after each write and after
+close. Format/schema, CAS and production memory/time/image caps are unchanged.
+Backend buffering or the current write may already consume raster data; this is
+not a hard preallocation guarantee. Deterministic fake-loader coverage includes
+128 KiB input with notification delayed to 64 KiB (80 writes), invalid/repeated
+callbacks and refusal without additional feeds. Independent architect review found
+no remaining material P1/P2 findings.
+
+Final isolated validation used Attune `6637844` plus the local changes:
+
+- Locked/hash-verified **Ruff 0.15.13** passed; formatting left **238 files unchanged**.
+- **Pyright 1.1.414**, rather than lock-exact 1.1.409: **0 errors, 229 GI warnings**
+  in **13.07 seconds**. This is not warning-free validation.
+- Focused checks: **226 passed, 1 warning in 3.52 seconds**.
+- Five isolated Broadway suites: **330 passed, 2 skipped, 768 warnings in
+  13.40 seconds**. This is not every GUI suite or live acceptance.
+- The unchanged helper's standalone Dotfiles suites were not rerun; the earlier
+  22/45/24 results remain historical evidence only. The full suite was **not rerun**;
+  no new full-suite pass or waiver is claimed. No safety guard was triggered.
+
+An initial post-fix live retry stopped **before registration or a new window**
+because hyprlock PID **3200797** was present despite `LockedHint=no`. That blocked
+attempt provided no post-fix preview timing or staged-target/hold evidence. The
+subsequent successful current-code read-only run is recorded below.
+
+All **15 integrity checks** remained unchanged, and helper daemon **2099779** and
+renderer **1343** retained their identities. The earlier machine-local daemon refresh
+remains complete. No Apply/Save, configuration/mapping/image changes, live audio or
+network actions, service changes or commits occurred. No pixel verification is claimed.
+
+#### Current-code read-only live UI checks passed
+
+On **2026-12-07 UTC**, the owner temporarily prevented relocking with
+`systemd-inhibit sleep infinity` and explicitly requested its termination afterward.
+The prepared disposable run `attune-ready-ui.61dFUzdU` used the actual
+`HyprModApp`: normal nonremote registration, no replaced application methods, the
+sole actual Continue button clicked, and a native mapped, visible window. Backgrounds
+was entered once through the sidebar.
+
+The current-code page showed **12 image rows, seven configured/effective mappings,
+one visible workspace**, observed runtime, valid config/cache, absent local override
+and zero blockers. Before image selection there was no implicit workspace target
+or enabled Apply action. The same existing PNG (fingerprint prefix `78c0a9d`)
+produced an **810 x 540** preview from **1,978,071 bytes, 1536 x 1024**.
+Activation-to-UI-ready was **0.6963 seconds**, measured by diagnostic 50 ms polling;
+headless preparation took **0.5514 seconds**. The earlier **4.051-second** pre-fix
+control is a comparison, not a general performance guarantee.
+
+Explicit workspace selection only staged the target. Saved/Effective/Visible labels
+remained literal; desktop and lockscreen button enabledness matched the selected
+target and capabilities. The actual page and picture were mapped/visible and ready
+state held for **2.046 seconds**. Editor draft/Undo were untouched, dirty state was
+false and writer owner was `None`. Audio/Network remained unobserved, with no NM
+client. **No Apply or Save was invoked.** Mapped widgets and preview readiness do
+not verify actual displayed wallpaper pixels.
+
+Shutdown was graceful: **3.886 seconds**, application/probe exit codes both **0**,
+and **5.045 seconds** supervised duration. There were no callback errors, stderr
+output, remaining windows or non-daemon threads; no forced stop was needed. All
+**15 before/after integrity checks** remained unchanged, including repository,
+wallpaper/helper, managed metadata and metadata-only authored-main evidence.
+Helper daemon **2099779** and renderer **1343** retained their identities. No
+configuration/image writes, live audio/network actions or commits occurred.
+
+Owned children were reaped and the exact disposable run was automatically deleted.
+A read-only follow-up confirmed `agent-test-runs` was empty. Completed attempts'
+runtime/runner artifacts were removed; shared caches were preserved. No permanent
+Attune environment or launcher was installed. The wrapper used pidfd-targeted
+termination only for the owner's inhibitor job **3309053**, its specific sleep child
+**3309063** and pkttyagent **3309054**. All three PIDs were confirmed absent;
+the inhibitor list changed from six to five, leaving the five unrelated inhibitors
+untouched. No new daemon, service or power-setting change occurred beyond that
+explicit inhibitor cleanup. The earlier refreshed helper remains intentional
+persistent session state, not a test artifact.
+
+**Read-only live UI checks passed; live Apply/lockscreen and owner acceptance
+pending.** This run adds live validation only, not a new full-suite run or waiver;
+the qualified final isolated results above remain unchanged. Actual Apply,
+lockscreen persistence, runtime wallpaper/pixel behavior and owner acceptance were
+not established. The ticket is not complete on the strength of this read-only run.
+
+### Persistent runtime and launcher installation
+
+On **2026-12-07 UTC**, the owner explicitly requested a persistent editable runtime,
+command and application-menu entry. This supersedes the earlier checkpoints' lack
+of a permanent installation, not their historical scope. Baseline was `6637844`
+plus uncommitted Backgrounds work, not a frozen release. Application/test/helper
+source and `uv.lock` were unchanged by installation.
+
+The user independently installed native packages after an initial stale-package-
+database error. Verified runtime versions were **uv 0.13.13**, distro Python
+**3.14.10-3**, GI **3.58.1**, Cairo **1.29.2**, GTK **4.24.2**, libadwaita **1.10**
+and its ministream dependency. The installation agent performed no root package
+installation. Distro PyGObject/Cairo satisfy project minima but are **not lock-exact**;
+only those two Python packages were excluded from uv installation. No private
+unpacked native libraries, custom `LD_LIBRARY_PATH`/`GI_TYPELIB_PATH`, downloaded
+Python, global pip install or native-binding build was used.
+
+From `/home/jdawson/Projects/attune`, initial creation used the following command
+only after confirming `.venv` was absent:
+
+```bash
+/usr/bin/uv venv --system-site-packages --python /usr/bin/python3 --no-python-downloads .venv
+```
+
+The recorded install/update sequence was:
+
+```bash
+/usr/bin/uv sync --locked --no-dev --no-install-package pygobject --no-install-package pycairo --no-python-downloads --reinstall-package attune
+make install
+PATH=/home/jdawson/.local/bin:/usr/bin:/bin /home/jdawson/.local/bin/attune --install
+```
+
+Existing paths/ownership require fresh review before repeating any mutating step;
+do not blindly recreate an environment or overwrite later launcher/asset edits.
+An initial operation-diagnostic parser failure was followed by exact fresh rollback
+and a successful retry; `--reinstall-package attune` regenerated the schema without
+an application fix.
+
+Intentional persistent outputs are the editable `.venv`, `~/.local/bin/attune`,
+three user XDG desktop/metainfo/icon assets for `io.github.jdawson.Attune`, the
+Git-ignored `hyprmod/data/gschemas.compiled` and the private ownership manifest
+`~/.local/state/attune-runtime/installation.json`. The compiled schema SHA-256 is
+`3d28e0b3c8192dc9386baf4a26fa39b4ec6c18ddb5eb9ede8b8ea003ffb82f96`.
+The launcher shebang names the absolute `.venv/bin/python`; desktop Exec is
+`/home/jdawson/.local/bin/attune`, with `Terminal=false`. Source edits are immediately
+visible through the editable checkout; both checkout and environment paths must
+remain stable. Launch `attune` or the menu entry, not default `uv run attune` that
+could resynchronize the native bindings. The README documents the local workflow;
+the Makefile's general build defaults remain unchanged for other hosts.
+
+Scoped installation checks passed: both entrypoints' `--help`, isolated `-I`
+imports of app/main/editor-layout workers, editable distribution metadata, native
+GI/Cairo imports from `/usr/lib/python3.14/site-packages`, minimum versions, compiled
+schema lookup, `desktop-file-validate` and Gio desktop filename/executable/flags
+lookup. Isolated imports do not rely only on `PYTHONPATH`. Existing Waybar local-bin
+discovery is compatible by inspection, not an executed click. **No GUI was launched
+for this installation**; earlier read-only live UI evidence used a disposable
+runtime and is not installed-runtime GUI validation. No new full CI/full-suite run
+or waiver is claimed for this installation-only change.
+
+Source/status and protected configuration/helper/cache evidence remained unchanged.
+No wallpaper/helper-daemon, desktop-settings, service, audio/network changes,
+staging or commits occurred. Unique owned build runs and operation runners were
+removed; `agent-test-runs` was confirmed empty. The persistent outputs above and
+normal shared uv cache deliberately remain.
+
+For removal, review the private manifest as ownership data, not a script to execute.
+Compare each owned file's device/inode/hash before deleting only that file. Check
+the exact venv root identity, recorded inventory/hashes/symlinks and unknown files
+before considering tree removal; normal usage can add bytecode or other files.
+Preserve later edits, unknown files, user configuration, root-installed packages
+and shared caches. Remove recorded created directories only if empty, deepest
+first, and review/remove the manifest last. `attune --uninstall` targets only the
+three XDG assets, without ownership verification; it removes neither command nor
+runtime and is not a substitute for guarded removal. No new uninstall framework
+or blanket recursive deletion is prescribed.
+
 ### Network disconnect and Wi-Fi controls: scoped checks passed
 
 The selected increment adds explicit device Disconnect and global Wi-Fi requests,

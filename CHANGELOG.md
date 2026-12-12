@@ -8,6 +8,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Optional local lockscreen blur
+
+- Add **Blur lockscreen background**, default Off, and the independent explicit
+  **Apply blur for this computer** action under Appearance -> Backgrounds. Show
+  saved, staged and expected-next-normal-lock state; no image selection is needed.
+  Save only a machine-local preference through the helper, outside compositor
+  Save/Pending/Undo. Image Apply does not save staged blur and vice versa.
+- Preserve the original image API while adding opt-in blur operations, reviewed
+  consumer proof and stale/unsafe-route refusal. The companion lock wrapper uses
+  the saved choice at the next normal lock without launching a lockscreen from
+  Attune, changing desktop mappings or rewriting shared configuration on Apply.
+  On selects the previous two-pass/size-seven preset and coupled color/noise effects.
+- Required automated checks, isolated GUI/helper contracts and the real Hyprlang
+  parser check passed. Live blur On/Off and rendered acceptance remain unverified;
+  see the [qualified results](docs/validation.md#lockscreen-blur-automated-gate-passed).
+
+### Native Backgrounds: acceptance in progress
+
+- Installed Backgrounds UI and local lockscreen Apply/persistence passed on
+  December 12, using the existing effective image. The machine-local override now
+  pins that image; shared desktop mappings/defaults stayed unchanged. No lockscreen
+  was launched. Desktop Apply, actual lockscreen rendering and owner acceptance
+  remain pending. See the [live checkpoint](docs/validation.md#backgrounds-installed-local-lockscreen-apply-passed).
+
+- Reduce selected-image preview GI feeding overhead with bounded pre-size batches
+  and sticky rejection, without changing decoder caps or publication contracts.
+  Current-code scoped offline and read-only live UI checks passed, including normal
+  window registration, preview and staged-target readiness without Apply/Save.
+  At that read-only checkpoint, live Apply/lockscreen, wallpaper pixels and owner
+  acceptance remained pending. See the
+  [preview reliability checkpoint](docs/validation.md#backgrounds-preview-reliability-and-live-window-checkpoint).
+- Add **Appearance -> Backgrounds** for existing-library selection, one bounded
+  isolated selected-image preview, explicit workspace selection and separate
+  machine-local lockscreen Apply. Show saved/effective/visible state independently;
+  keep entry/Refresh/selection read-only and actions outside compositor Save/Undo.
+- Delegate only to installed helper API v1 snapshot/desktop/lockscreen operations.
+  Preserve shared config Stow links/unrelated keys; lockscreen uses a local override
+  and derived cache symlink, not shared defaults/host maps. Share global writer
+  ownership/close veto and drain/wait/reap mutation children without killing them.
+  Distinguish saved-only, partial, refused and uncertain outcomes from complete;
+  runtime acknowledgment is not pixel proof. No automatic rollback/retry/repair,
+  downloads/import, directory edits, rotation, global-all-monitors action or theme engine.
+- Updated legacy renderer source shares the helper lock and fresh reads, but an
+  already-running old daemon needs a separately approved restart/session transition.
+  Source changes alone do not deploy or restart the daemon. See the
+  [contract](docs/architecture.md#native-backgrounds) and
+  [scoped validation record](docs/validation.md#backgrounds-scoped-checks-passed).
+- Scoped isolated checks and the later full automated gate passed; follow-up
+  reviewers found no remaining material P1/P2 findings. See the
+  [qualified full results](docs/validation.md#backgrounds-full-automated-gate-passed).
+  No waiver is claimed. Source/helper contract evidence alone does not establish
+  installed compatibility or live acceptance.
+
 ### Network Disconnect and global Wi-Fi controls
 
 - Add explicit per-device **Disconnect** for supported Ethernet/Wi-Fi activity,
