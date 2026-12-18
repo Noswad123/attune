@@ -14,6 +14,7 @@ from hyprmod import main as main_module
 from hyprmod import window as window_module
 from hyprmod.core import config, persistence
 from hyprmod.core.focused_ui import PAGE_IDS, ReviewSnapshot, filter_schema
+from hyprmod.core.remote_availability import Controller
 from hyprmod.core.schema import load_schema
 from hyprmod.ui.search import SearchPage
 from hyprmod.window import HyprModWindow
@@ -46,12 +47,14 @@ class TestFocusedNavigation:
         win = MagicMock()
         win._schema = filter_schema(load_schema())
         win._key_to_group = {}
+        win._remote_controller = Controller(enabled=False)
         monkeypatch.setattr(window_module, "Adw", MagicMock())
         for name in (
             "MonitorsPage",
             "InputPage",
             "BluetoothPage",
             "AudioPage",
+            "PowerPage",
             "NetworkPage",
             "BackgroundsPage",
             "ManagedBindingsPage",
@@ -70,6 +73,17 @@ class TestFocusedNavigation:
         audio_page.assert_called_once_with()
         audio_page.return_value.ensure_loaded.assert_not_called()
         audio_page.return_value.bind_lifecycle.assert_called_once_with(win)
+        power_page = cast(MagicMock, window_module.PowerPage)
+        power_page.assert_called_once_with(win._remote_controller, toast=win.show_toast)
+        power_page.return_value.ensure_loaded.assert_not_called()
+        power_page.return_value.build.assert_called_once()
+        assert not win._remote_controller._enabled
+        assert win._remote_controller._worker is None
+        for signal in ("unrealize", "destroy"):
+            assert any(
+                call.args == (signal, power_page.return_value.close)
+                for call in win.connect.call_args_list
+            )
         network_page = cast(MagicMock, window_module.NetworkPage)
         network_page.assert_called_once_with()
         network_page.return_value.ensure_loaded.assert_not_called()

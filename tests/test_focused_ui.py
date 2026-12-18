@@ -64,6 +64,7 @@ class TestFocusedSchema:
             "bluetooth",
             "audio",
             "network",
+            "power",
             "backgrounds",
             "pending",
             "health",

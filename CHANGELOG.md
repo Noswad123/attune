@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Laptop remote availability: lid-open live checks passed
+
+- Add native **Devices -> Power** with explicit Turn On/Turn Off, capability,
+  battery/cutoff, authorization and effective-state feedback. Keep the temporary
+  app-owned mode outside compositor drafts/Save/Undo; page navigation retains it,
+  app exit revokes it, and no automatic re-arm is permitted.
+- Add a separately installed, fixed-path root-owned guard and feature-specific
+  administrator authorization policy. Default Off, lid-only inhibition, minimum
+  system-battery cutoff 30%, confirmed acquisition before On and release before
+  conditional normal suspend. Refuse unsafe installation, incompatible lid policy,
+  foreign ownership and stale/contradictory evidence without repair or fallback.
+- Required source checks and isolated GUI/guard regressions passed after safety
+  review. Megatron installation/readiness/UI and native lid-open authorization,
+  inhibitor acquisition/heartbeat, explicit Off and normal active-app-exit release
+  passed. Closed-lid/cutoff/suspend, SSH and thermal behavior remain unverified;
+  owner acceptance must retain those limits. The existing Dotfiles
+  prototype/service is unchanged. See the
+  [qualified results](docs/validation.md#remote-availability-normal-active-app-exit-release-passed).
+
 ### Optional local lockscreen blur
 
 - Add **Blur lockscreen background**, default Off, and the independent explicit

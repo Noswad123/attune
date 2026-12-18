@@ -1,0 +1,975 @@
+#!/usr/bin/python3 -I
+"""One foreground, explicitly armed, application-leased lid inhibitor."""
+
+import fcntl
+import hashlib
+import importlib
+import json
+import os
+import re
+import select
+import signal
+import stat
+import sys
+import threading
+import time
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+BUILD_ID = "attune-remote-availability-v1"
+EXECUTABLE = Path("/usr/local/libexec/attune-remote-availability")
+POLICY = Path("/usr/share/polkit-1/actions/io.github.jdawson.Attune.RemoteAvailability.policy")
+RUNTIME = Path("/run/attune-remote-availability")
+POWER_SUPPLY = Path("/sys/class/power_supply")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+WHO = "Attune Remote availability"
+LOGIN = "org.freedesktop.login1.Manager"
+UPOWER = "org.freedesktop.UPower"
+BASELINE = ("HandleLidSwitch", "HandleLidSwitchExternalPower", "HandleLidSwitchDocked")
+LIMIT = 65536
+CONTROL_LIMIT = 4096
+LEASE_NS = 15_000_000_000
+POLL_NS = 5_000_000_000
+
+
+class Refusal(Exception):
+    pass
+
+
+class BatteryError(Refusal):
+    pass
+
+
+class Revoked(Refusal):
+    pass
+
+
+class FDCloseError(Refusal):
+    pass
+
+
+def boottime():
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+
+
+def integer(value, minimum=0):
+    return type(value) is int and value >= minimum
+
+
+def hex_id(value, length=32):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{%d}" % length, value) is not None
+
+
+def reject_number(value):
+    raise Refusal("invalid-json-number")
+
+
+def unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise Refusal("duplicate-json-key")
+        result[key] = value
+    return result
+
+
+def decode(raw, limit=LIMIT):
+    if len(raw) > limit:
+        raise Refusal("object-too-large")
+    try:
+        result = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
+            parse_float=reject_number,
+            parse_constant=reject_number,
+        )
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise Refusal("invalid-json") from exc
+    if type(result) is not dict:
+        raise Refusal("invalid-json-object")
+    return result
+
+
+def encode(value):
+    raw = json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode()
+    if len(raw) + 1 > LIMIT:
+        raise Refusal("object-too-large")
+    return raw + b"\n"
+
+
+def trusted_path(path, mode=None, aliases=False):
+    if not path.is_absolute():
+        raise Refusal("nonabsolute-root-route")
+    current = Path("/")
+    pending = list(path.parts[1:])
+    hops = 0
+    for _ in range(256):
+        info = current.lstat()
+        if info.st_uid != 0 or (not stat.S_ISLNK(info.st_mode) and info.st_mode & 0o022):
+            raise Refusal("unsafe-root-route")
+        if stat.S_ISLNK(info.st_mode):
+            if not aliases:
+                raise Refusal("aliased-root-route")
+            hops += 1
+            if hops > 40:
+                raise Refusal("root-route-loop")
+            # Never resolve a whole target: it can hide another, untrusted symlink hop.
+            target = current.readlink()
+            current = Path("/") if target.is_absolute() else current.parent
+            pending = list(target.parts[1:] if target.is_absolute() else target.parts) + pending
+            continue
+        if not pending:
+            break
+        if not stat.S_ISDIR(info.st_mode):
+            raise Refusal("nondirectory-root-route")
+        component = pending.pop(0)
+        current = current.parent if component == ".." else current / component
+    else:
+        raise Refusal("root-route-too-deep")
+    if mode is not None:
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != mode:
+            raise Refusal("unsafe-file-mode")
+        if info.st_nlink != 1:
+            raise Refusal("aliased-root-file")
+    return info
+
+
+def installation():
+    trusted_path(EXECUTABLE, 0o755)
+    trusted_path(POLICY, 0o644)
+    for program in (Path("/usr/bin/python3"), Path("/usr/bin/pkexec")):
+        info = trusted_path(program, aliases=True)
+        if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
+            raise Refusal("unsafe-root-program")
+    if Path(__file__).absolute() != EXECUTABLE:
+        raise Refusal("not-installed-executable")
+    policy = ET.fromstring(POLICY.read_bytes())
+    actions = policy.findall("action")
+    if len(actions) != 1 or actions[0].get("id") != "io.github.jdawson.Attune.RemoteAvailability":
+        raise Refusal("invalid-policy")
+    action = actions[0]
+    defaults = action.find("defaults")
+    if defaults is None or {e.tag: e.text for e in defaults} != {
+        "allow_any": "auth_admin",
+        "allow_inactive": "auth_admin",
+        "allow_active": "auth_admin",
+    }:
+        raise Refusal("invalid-policy")
+    annotations = action.findall("annotate")
+    if len(annotations) != 1 or annotations[0].get("key") != "org.freedesktop.policykit.exec.path":
+        raise Refusal("invalid-policy")
+    if annotations[0].text != str(EXECUTABLE):
+        raise Refusal("invalid-policy")
+    return hashlib.sha256(EXECUTABLE.read_bytes()).hexdigest()
+
+
+def read_small(path):
+    with path.open("rb") as stream:
+        raw = stream.read(LIMIT + 1)
+    if len(raw) > LIMIT:
+        raise Refusal("file-too-large")
+    return raw
+
+
+def batteries(known=()):
+    result = {}
+    try:
+        with os.scandir(POWER_SUPPLY) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count > 64:
+                    raise BatteryError("battery-entry-overflow")
+                path = Path(entry.path)
+                if read_small(path / "type").strip() != b"Battery":
+                    continue
+                try:
+                    scope = read_small(path / "scope").strip()
+                except FileNotFoundError:
+                    scope = b"System"
+                if scope == b"Device":
+                    continue
+                if scope != b"System":
+                    raise BatteryError("invalid-battery-scope")
+                try:
+                    present = read_small(path / "present").strip()
+                except FileNotFoundError:
+                    present = b"1"
+                if present == b"0":
+                    continue
+                if present != b"1":
+                    raise BatteryError("invalid-battery-presence")
+                capacity = read_small(path / "capacity").strip()
+                if not re.fullmatch(rb"[0-9]{1,3}", capacity) or int(capacity) > 100:
+                    raise BatteryError("invalid-battery-capacity")
+                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", entry.name):
+                    raise BatteryError("invalid-battery-name")
+                result[entry.name] = int(capacity)
+    except (OSError, Refusal) as exc:
+        raise BatteryError("battery-data-invalid") from exc
+    if not result or set(known) - result.keys():
+        raise BatteryError("battery-disappeared")
+    return result
+
+
+def start_ticks(pid):
+    directory = Path("/proc") / str(pid)
+    if directory.stat().st_uid != 0:
+        raise Refusal("guard-not-root")
+    raw = read_small(directory / "stat").decode("ascii")
+    fields = raw[raw.rindex(")") + 2 :].split()
+    if fields[0] == "Z":
+        raise Refusal("guard-not-live")
+    return int(fields[19])
+
+
+def own_row(epoch, pid):
+    return ("handle-lid-switch", WHO, WHO + " epoch=" + epoch, "block", 0, pid)
+
+
+def lid_rows(rows):
+    return [row for row in rows if "handle-lid-switch" in row[0].split(":")]
+
+
+def validate_introspection(xml, interface, methods, properties):
+    if len(xml.encode()) > LIMIT:
+        raise Refusal("introspection-overflow")
+    node = ET.fromstring(xml).find("interface[@name='%s']" % interface)
+    if node is None:
+        raise Refusal("missing-interface")
+    for name, (incoming, outgoing) in methods.items():
+        method = node.find("method[@name='%s']" % name)
+        if method is None:
+            raise Refusal("missing-method")
+        actual_in = "".join(
+            a.get("type", "") for a in method.findall("arg") if a.get("direction", "in") == "in"
+        )
+        actual_out = "".join(
+            a.get("type", "") for a in method.findall("arg") if a.get("direction") == "out"
+        )
+        if (actual_in, actual_out) != (incoming, outgoing):
+            raise Refusal("wrong-method-signature")
+    for name, signature in properties.items():
+        prop = node.find("property[@name='%s']" % name)
+        if (
+            prop is None
+            or prop.get("type") != signature
+            or prop.get("access") not in ("read", "readwrite")
+        ):
+            raise Refusal("wrong-property-signature")
+
+
+class Platform:
+    def __init__(self):
+        # Lazy distro GI only: importing this standalone source has no host side effects.
+        gi = importlib.import_module("gi")
+        gi.require_version("Gio", "2.0")
+        self.Gio = importlib.import_module("gi.repository.Gio")
+        self.GLib = importlib.import_module("gi.repository.GLib")
+        self.bus = self.Gio.bus_get_sync(self.Gio.BusType.SYSTEM, None)
+        self.owners = None
+        self.deadline = 0
+
+    def call(self, owner, path, interface, method, signature, args, reply):
+        remaining = self.deadline - boottime()
+        if remaining <= 0:
+            raise Refusal("validation-timeout")
+        result = self.bus.call_sync(
+            owner,
+            path,
+            interface,
+            method,
+            self.GLib.Variant(signature, args) if signature else None,
+            self.GLib.VariantType.new(reply),
+            self.Gio.DBusCallFlags.NO_AUTO_START,
+            min(2000, max(1, remaining // 1_000_000)),
+            None,
+        )
+        if result.get_size() > LIMIT:
+            raise Refusal("bus-reply-overflow")
+        return result.unpack()
+
+    def current_owners(self):
+        result = tuple(
+            self.call(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                "(s)",
+                (name,),
+                "(s)",
+            )[0]
+            for name in ("org.freedesktop.login1", UPOWER)
+        )
+        if not all(re.fullmatch(r":[0-9]+\.[0-9]+", owner) for owner in result):
+            raise Refusal("invalid-bus-owner")
+        return result
+
+    def inhibitors(self):
+        rows = self.call(
+            self.owners[0],
+            "/org/freedesktop/login1",
+            LOGIN,
+            "ListInhibitors",
+            None,
+            (),
+            "(a(ssssuu))",
+        )[0]
+        return [tuple(row) for row in rows]
+
+    def observe(self, privileged):
+        self.deadline = boottime() + 10_000_000_000
+        owners = self.current_owners()
+        if self.owners is not None and owners != self.owners:
+            raise Refusal("bus-owner-changed")
+        self.owners = owners
+        login_props = dict.fromkeys(BASELINE, "s") | {
+            "LidClosed": "b",
+            "PreparingForSleep": "b",
+            "PreparingForShutdown": "b",
+        }
+        props = []
+        for owner, path, interface, methods, properties in (
+            (
+                owners[0],
+                "/org/freedesktop/login1",
+                LOGIN,
+                {
+                    "Inhibit": ("ssss", "h"),
+                    "ListInhibitors": ("", "a(ssssuu)"),
+                    "CanSuspend": ("", "s"),
+                    "SuspendWithFlags": ("t", ""),
+                },
+                login_props,
+            ),
+            (
+                owners[1],
+                "/org/freedesktop/UPower",
+                UPOWER,
+                {},
+                {"LidIsPresent": "b", "LidIsClosed": "b"},
+            ),
+        ):
+            xml = self.call(
+                owner, path, "org.freedesktop.DBus.Introspectable", "Introspect", None, (), "(s)"
+            )[0]
+            validate_introspection(xml, interface, methods, properties)
+            values = self.call(
+                owner,
+                path,
+                "org.freedesktop.DBus.Properties",
+                "GetAll",
+                "(s)",
+                (interface,),
+                "(a{sv})",
+            )[0]
+            for name, signature in properties.items():
+                if name not in values or type(values[name]) is not (
+                    bool if signature == "b" else str
+                ):
+                    raise Refusal("invalid-platform-property")
+            props.append(values)
+        login, upower = props
+        baseline = {name: login[name] for name in BASELINE}
+        for name, value in baseline.items():
+            if name == BASELINE[1] and value == "":
+                continue
+            if value not in ("suspend", "ignore"):
+                raise Refusal("unsafe-lid-baseline")
+        if login["PreparingForSleep"] or login["PreparingForShutdown"]:
+            raise Refusal("power-transition")
+        if not upower["LidIsPresent"] or upower["LidIsClosed"] != login["LidClosed"]:
+            raise Refusal("lid-unavailable")
+        can = self.call(owners[0], "/org/freedesktop/login1", LOGIN, "CanSuspend", None, (), "(s)")[
+            0
+        ]
+        if can not in (("yes",) if privileged else ("yes", "challenge")):
+            raise Refusal("suspend-unavailable")
+        rows = self.inhibitors()
+        if self.current_owners() != owners:
+            raise Refusal("bus-owner-changed")
+        return {
+            "owners": owners,
+            "baseline": baseline,
+            "lid_closed": login["LidClosed"],
+            "rows": rows,
+            "sample": boottime(),
+        }
+
+    def acquire(self, epoch):
+        result, descriptors = self.bus.call_with_unix_fd_list_sync(
+            self.owners[0],
+            "/org/freedesktop/login1",
+            LOGIN,
+            "Inhibit",
+            self.GLib.Variant("(ssss)", own_row(epoch, os.getpid())[:4]),
+            self.GLib.VariantType.new("(h)"),
+            self.Gio.DBusCallFlags.NO_AUTO_START,
+            2000,
+            None,
+            None,
+        )
+        duplicate = None
+        try:
+            duplicate = descriptors.get(result.unpack()[0])
+            return duplicate
+        finally:
+            # get() duplicates. Release the FDList's originals even on a bad handle.
+            failed = False
+            for original in descriptors.steal_fds():
+                try:
+                    os.close(original)
+                except OSError:
+                    failed = True
+            if failed:
+                if duplicate is not None:
+                    try:
+                        os.close(duplicate)
+                    except OSError:
+                        pass
+                raise FDCloseError("fd-close-failed")
+
+    def suspend(self):
+        self.deadline = boottime() + 2_000_000_000
+        self.call(
+            self.owners[0], "/org/freedesktop/login1", LOGIN, "SuspendWithFlags", "(t)", (1,), "()"
+        )
+
+
+def state_object(digest, kind="state"):
+    return {
+        "v": 1,
+        "kind": kind,
+        "build_id": BUILD_ID,
+        "source_sha256": digest,
+        "epoch": None,
+        "request_id": None,
+        "revision": 0,
+        "state": "unknown",
+        "inhibitor_held": None,
+        "capability": "unavailable",
+        "activation_allowed": False,
+        "reason": "unavailable",
+        "boot_id": str(uuid.UUID(read_small(BOOT_ID).decode().strip())),
+        "observed_boottime_ns": boottime(),
+        "guard": None,
+        "batteries": [],
+        "minimum_percent": None,
+        "cutoff_percent": 30,
+        "lid_closed": None,
+        "baseline": None,
+        "suspend_result": "not-requested",
+    }
+
+
+class Runtime:
+    def __init__(self):
+        self.lock = None
+
+    def open(self):
+        trusted_path(RUNTIME.parent)
+        try:
+            RUNTIME.mkdir(mode=0o755)
+        except FileExistsError:
+            pass
+        info = trusted_path(RUNTIME)
+        if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o755:
+            raise Refusal("unsafe-runtime-directory")
+        path = RUNTIME / "lock"
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            trusted_path(path, 0o600)
+            if os.fstat(fd) != path.stat():
+                raise Refusal("lock-replaced")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            os.close(fd)
+            raise
+        self.lock = fd
+
+    def write(self, value):
+        path = RUNTIME / "state.json"
+        if path.exists() or path.is_symlink():
+            trusted_path(path, 0o644)
+        temporary = RUNTIME / (".state-" + uuid.uuid4().hex)
+        fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
+        try:
+            os.fchmod(fd, 0o644)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(encode(value))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def close(self):
+        if self.lock is not None:
+            os.close(self.lock)
+            self.lock = None
+
+
+class Channel:
+    def __init__(self):
+        self.buffer = b""
+        self.output = b""
+        self.stopped = False
+        os.set_blocking(0, False)
+        os.set_blocking(1, False)
+
+    def send(self, value):
+        raw = encode(value)
+        if len(self.output) + len(raw) > LIMIT:
+            raise Revoked("output-overflow")
+        self.output += raw
+        self.flush()
+
+    def flush(self):
+        if self.output:
+            try:
+                count = os.write(1, self.output)
+                self.output = self.output[count:]
+            except BlockingIOError:
+                pass
+            except OSError as exc:
+                raise Revoked("output-closed") from exc
+
+    def receive(self, timeout):
+        self.flush()
+        if self.stopped:
+            raise Revoked("cancelled")
+        readable, _, _ = select.select([0], [], [], timeout)
+        if readable:
+            raw = os.read(0, CONTROL_LIMIT + 1)
+            if not raw:
+                raise Revoked("control-eof")
+            self.buffer += raw
+        frames = []
+        while b"\n" in self.buffer:
+            raw, self.buffer = self.buffer.split(b"\n", 1)
+            frames.append(decode(raw, CONTROL_LIMIT - 1))
+        if len(self.buffer) > CONTROL_LIMIT - 1:
+            raise Revoked("control-overflow")
+        return frames
+
+
+def control(frame):
+    if type(frame.get("v")) is not int or frame["v"] != 1:
+        raise Revoked("invalid-control-version")
+    op = frame.get("op")
+    fields = {"v", "op", "epoch"}
+    if op == "arm":
+        fields = {"v", "op", "request_id", "expected_build_id", "expected_source_sha256"}
+        if not hex_id(frame.get("request_id")) or not hex_id(
+            frame.get("expected_source_sha256"), 64
+        ):
+            raise Revoked("invalid-arm")
+    elif op not in ("keepalive", "off") or not hex_id(frame.get("epoch")):
+        raise Revoked("invalid-control")
+    if set(frame) != fields:
+        raise Revoked("invalid-control-fields")
+    return op
+
+
+class Guard:
+    def __init__(self, platform, channel, runtime, digest):
+        self.platform, self.channel, self.runtime = platform, channel, runtime
+        self.value = state_object(digest)
+        self.fd = None
+        self.deadline = boottime() + LEASE_NS
+        self.armed = False
+        self.revoked = None
+        self.known = set()
+
+    def pump(self, timeout=0):
+        if self.revoked:
+            raise Revoked(self.revoked)
+        try:
+            if boottime() >= self.deadline:
+                raise Revoked("lease-expired")
+            frames = self.channel.receive(timeout)
+            if boottime() >= self.deadline:
+                raise Revoked("lease-expired")
+            for frame in frames:
+                op = control(frame)
+                if op == "arm":
+                    if self.armed:
+                        raise Revoked("second-arm")
+                    self.armed = True
+                    if (
+                        frame["expected_build_id"] != BUILD_ID
+                        or frame["expected_source_sha256"] != self.value["source_sha256"]
+                    ):
+                        raise Revoked("source-mismatch")
+                    self.value.update(epoch=uuid.uuid4().hex, request_id=frame["request_id"])
+                elif not self.armed or frame["epoch"] != self.value["epoch"]:
+                    raise Revoked("wrong-epoch")
+                elif op == "off":
+                    raise Revoked("owner-off")
+                self.deadline = boottime() + LEASE_NS
+            if boottime() >= self.deadline:
+                raise Revoked("lease-expired")
+        except Refusal as exc:
+            self.revoked = str(exc)
+            self.release()
+            raise
+
+    def release(self):
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            try:
+                os.close(fd)
+            except OSError:
+                self.value.update(state="unknown", inhibitor_held=None, reason="fd-close-failed")
+                raise FDCloseError("fd-close-failed")
+
+    def observe(self):
+        result = []
+        errors = []
+
+        def work():
+            try:
+                result.append(self.platform.observe(True))
+            except Exception as exc:
+                errors.append(exc)
+
+        # No independent watchdog. Only bounded read-only work runs off the control loop.
+        worker = threading.Thread(target=work, daemon=False)
+        worker.start()
+        try:
+            while worker.is_alive():
+                self.pump(0.05)
+        finally:
+            worker.join()
+        self.pump()
+        if errors:
+            raise errors[0]
+        sample = result[0]
+        self.value.update(
+            baseline=sample["baseline"], lid_closed=sample["lid_closed"], capability="supported"
+        )
+        return sample
+
+    def sample_batteries(self):
+        values = batteries(self.known)
+        self.known.update(values)
+        self.value.update(
+            batteries=[{"name": k, "percent": v} for k, v in sorted(values.items())],
+            minimum_percent=min(values.values()),
+        )
+        if min(values.values()) <= 30:
+            raise BatteryError("battery-cutoff")
+
+    def publish(self, state, reason, sample=None):
+        self.value.update(
+            state=state,
+            reason=reason,
+            observed_boottime_ns=boottime(),
+            revision=self.value["revision"] + 1,
+            inhibitor_held=None if state == "unknown" else state == "on",
+            activation_allowed=False,
+        )
+        if sample is not None:
+            self.value["guard"] = {
+                "pid": os.getpid(),
+                "uid": 0,
+                "starttime_ticks": start_ticks(os.getpid()),
+                "logind_owner": sample["owners"][0],
+                "upower_owner": sample["owners"][1],
+                "sample_boottime_ns": sample["sample"],
+            }
+        self.runtime.write(self.value)
+        self.channel.send(self.value)
+
+    def cutoff(self):
+        self.release()
+        self.pump()
+        try:
+            sample = self.observe()
+            self.pump()  # A lid query may have overlapped revocation.
+            if not sample["lid_closed"]:
+                return
+            if any(
+                "sleep" in row[0].split(":") and row[3] in ("block", "block-weak")
+                for row in sample["rows"]
+            ):
+                self.value["suspend_result"] = "blocked"
+                return
+            self.pump()
+            self.value["suspend_result"] = "pending"
+            self.platform.suspend()
+            self.value["suspend_result"] = "accepted"
+        except Revoked:
+            raise
+        except Exception:
+            self.value["suspend_result"] = "unknown"
+
+    def run(self):
+        reason = "backend-error"
+        opened = False
+        close_failed = False
+        acquisition_uncertain = False
+        try:
+            self.channel.send(
+                {
+                    "v": 1,
+                    "kind": "hello",
+                    "build_id": BUILD_ID,
+                    "source_sha256": self.value["source_sha256"],
+                    "pid": os.getpid(),
+                }
+            )
+            while not self.armed:
+                self.pump(0.05)
+            sample = self.observe()
+            if lid_rows(sample["rows"]):
+                raise Refusal("foreign-lid-owner")
+            self.sample_batteries()
+            self.pump()
+            self.runtime.open()
+            opened = True
+            self.publish("pending", "acquiring", sample)
+            sample = self.observe()
+            if lid_rows(sample["rows"]):
+                raise Refusal("foreign-lid-owner")
+            self.sample_batteries()
+            self.pump()
+            acquisition_uncertain = True
+            self.fd = self.platform.acquire(self.value["epoch"])
+            acquisition_uncertain = False
+            self.pump()
+            while True:
+                sample = self.observe()
+                if lid_rows(sample["rows"]) != [own_row(self.value["epoch"], os.getpid())]:
+                    raise Refusal("inhibitor-continuity-lost")
+                try:
+                    self.sample_batteries()
+                except BatteryError as exc:
+                    reason = str(exc)
+                    self.cutoff()
+                    break
+                self.pump()
+                self.publish("on", "armed", sample)
+                next_poll = sample["sample"] + POLL_NS
+                while boottime() < next_poll:
+                    self.pump(0.05)
+        except FDCloseError:
+            close_failed = True
+            reason = "fd-close-failed"
+        except Refusal as exc:
+            reason = str(exc)
+        except Exception:
+            reason = "backend-error"
+        finally:
+            try:
+                self.release()
+            except Refusal:
+                close_failed = True
+            try:
+                if opened:
+                    # Failed cleanup or a lost Inhibit reply stays uncertain until teardown.
+                    if close_failed or acquisition_uncertain:
+                        self.publish(
+                            "unknown", "fd-close-failed" if close_failed else "acquisition-unknown"
+                        )
+                    else:
+                        self.value["guard"] = None
+                        self.publish("off", reason)
+            finally:
+                self.runtime.close()
+        return 0
+
+
+def read_state():
+    if not RUNTIME.exists() and not RUNTIME.is_symlink():
+        return None
+    info = trusted_path(RUNTIME)
+    if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o755:
+        raise Refusal("unsafe-runtime-directory")
+    lock = RUNTIME / "lock"
+    if lock.exists() or lock.is_symlink():
+        trusted_path(lock, 0o600)
+    path = RUNTIME / "state.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    if not lock.exists():
+        raise Refusal("missing-runtime-lock")
+    trusted_path(path, 0o644)
+    value = decode(read_small(path))
+    expected = state_object(value.get("source_sha256"))
+    if set(value) != set(expected) or value["kind"] != "state":
+        raise Refusal("invalid-runtime-state")
+    if type(value["v"]) is not int or value["v"] != 1 or value["build_id"] != BUILD_ID:
+        raise Refusal("invalid-runtime-state")
+    if not hex_id(value["source_sha256"], 64):
+        raise Refusal("invalid-runtime-state")
+    for key in ("epoch", "request_id"):
+        if value[key] is not None and not hex_id(value[key]):
+            raise Refusal("invalid-runtime-state")
+    if not integer(value["revision"]) or not integer(value["observed_boottime_ns"]):
+        raise Refusal("invalid-runtime-state")
+    if (
+        value["state"] not in ("off", "pending", "on", "unknown")
+        or value["capability"] not in ("supported", "unsupported", "unavailable")
+        or type(value["activation_allowed"]) is not bool
+        or value["inhibitor_held"] is not None
+        and type(value["inhibitor_held"]) is not bool
+        or value["lid_closed"] is not None
+        and type(value["lid_closed"]) is not bool
+        or type(value["cutoff_percent"]) is not int
+        or value["cutoff_percent"] != 30
+        or value["suspend_result"]
+        not in ("not-requested", "pending", "accepted", "blocked", "failed", "unknown")
+        or not isinstance(value["reason"], str)
+        or re.fullmatch(r"[a-z][a-z0-9-]{0,127}", value["reason"]) is None
+    ):
+        raise Refusal("invalid-runtime-state")
+    baseline = value["baseline"]
+    if baseline is not None and (
+        type(baseline) is not dict
+        or set(baseline) != set(BASELINE)
+        or not all(type(v) is str for v in baseline.values())
+    ):
+        raise Refusal("invalid-runtime-state")
+    rows = value["batteries"]
+    if type(rows) is not list or len(rows) > 64:
+        raise Refusal("invalid-runtime-state")
+    names = set()
+    percentages = []
+    for row in rows:
+        if (
+            type(row) is not dict
+            or set(row) != {"name", "percent"}
+            or not isinstance(row["name"], str)
+            or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", row["name"]) is None
+            or row["name"] in names
+            or not integer(row["percent"])
+            or row["percent"] > 100
+        ):
+            raise Refusal("invalid-runtime-state")
+        names.add(row["name"])
+        percentages.append(row["percent"])
+    minimum = value["minimum_percent"]
+    if (
+        minimum is not None
+        and (not integer(minimum) or minimum > 100)
+        or minimum != (min(percentages) if percentages else None)
+    ):
+        raise Refusal("invalid-runtime-state")
+    if value["boot_id"] != str(uuid.UUID(value["boot_id"])):
+        raise Refusal("invalid-runtime-state")
+    guard = value["guard"]
+    if guard is not None:
+        if type(guard) is not dict or set(guard) != {
+            "pid",
+            "uid",
+            "starttime_ticks",
+            "logind_owner",
+            "upower_owner",
+            "sample_boottime_ns",
+        }:
+            raise Refusal("invalid-runtime-guard")
+        if not integer(guard["pid"], 1) or type(guard["uid"]) is not int or guard["uid"] != 0:
+            raise Refusal("invalid-runtime-guard")
+        if not all(integer(guard[key]) for key in ("starttime_ticks", "sample_boottime_ns")):
+            raise Refusal("invalid-runtime-guard")
+        if not all(
+            isinstance(guard[key], str) and re.fullmatch(r":[0-9]+\.[0-9]+", guard[key])
+            for key in ("logind_owner", "upower_owner")
+        ):
+            raise Refusal("invalid-runtime-guard")
+    return value
+
+
+def snapshot(platform, digest):
+    value = state_object(digest, "snapshot")
+    try:
+        before = read_state()
+        sample = platform.observe(False)
+        after = read_state()
+        if before != after:
+            raise Refusal("runtime-state-changed")
+        if before is not None and before["source_sha256"] != digest:
+            raise Refusal("runtime-source-mismatch")
+        value.update(
+            capability="supported", baseline=sample["baseline"], lid_closed=sample["lid_closed"]
+        )
+        rows = lid_rows(sample["rows"])
+        live = False
+        if before is not None and before["guard"] is not None:
+            guard = before["guard"]
+            try:
+                live = (
+                    before["boot_id"] == value["boot_id"]
+                    and start_ticks(guard["pid"]) == guard["starttime_ticks"]
+                )
+            except FileNotFoundError:
+                live = False
+            if live:
+                age = boottime() - guard["sample_boottime_ns"]
+                if (
+                    before["state"] != "on"
+                    or before["inhibitor_held"] is not True
+                    or not hex_id(before["epoch"])
+                    or not 0 <= age < LEASE_NS
+                    or (guard["logind_owner"], guard["upower_owner"]) != sample["owners"]
+                    or rows != [own_row(before["epoch"], guard["pid"])]
+                ):
+                    raise Refusal("runtime-continuity-unknown")
+                value.update(before)
+                value.update(kind="snapshot", observed_boottime_ns=boottime())
+                return value
+        if rows or live:
+            raise Refusal("foreign-or-stale-inhibitor")
+        value.update(state="off", inhibitor_held=False, reason="off")
+        if before is not None and before["boot_id"] == value["boot_id"]:
+            value.update(
+                reason=before["reason"],
+                epoch=before["epoch"],
+                request_id=before["request_id"],
+                revision=before["revision"],
+                suspend_result=before["suspend_result"],
+            )
+        values = batteries()
+        value.update(
+            batteries=[{"name": k, "percent": v} for k, v in sorted(values.items())],
+            minimum_percent=min(values.values()),
+            activation_allowed=min(values.values()) > 30,
+        )
+    except Exception as exc:
+        value.update(
+            activation_allowed=False,
+            reason=str(exc) if isinstance(exc, Refusal) else "observation-failed",
+        )
+    return value
+
+
+def main():
+    if sys.argv[1:] not in (["api-v1", "snapshot"], ["api-v1", "run"]):
+        return 2
+    try:
+        if sys.argv[2] == "run" and os.geteuid() != 0:
+            raise Refusal("root-required")
+        # Gio/GI also honor bus, typelib and module path variables outside Python's -I mode.
+        os.environ.clear()
+        digest = installation()
+        if sys.argv[2] == "snapshot":
+            channel = Channel()
+            channel.send(snapshot(Platform(), digest))
+            return 0 if not channel.output else 1
+        channel = Channel()
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, lambda *_: setattr(channel, "stopped", True))
+        return Guard(Platform(), channel, Runtime(), digest).run()
+    except Exception:
+        # No exception text from bus/input can turn stderr into an unbounded transport.
+        try:
+            os.set_blocking(2, False)
+            os.write(2, b"Remote availability backend refused or failed.\n")
+        except OSError:
+            pass
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

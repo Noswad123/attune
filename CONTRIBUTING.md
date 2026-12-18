@@ -116,6 +116,15 @@ qualifications; it does not establish live acceptance or waive future checks.
 The later ATT-0008 blur gate also passed; keep its results separate from the
 earlier image-only live checks. See the
 [blur validation](docs/validation.md#lockscreen-blur-automated-gate-passed).
+Remote availability coverage is in `tests/test_remote_availability.py`,
+`tests/test_remote_availability_guard.py` and opt-in Broadway
+`tests/test_power_page_gui.py`. Mock every power/battery/bus/privilege interaction;
+real Gio FD-list/variant checks may use bus-free pipe descriptors only. Do not
+invoke the privileged backend CLI as a test, install it, start the prototype
+service or use the host's batteries/inhibitors. Check the standalone integration
+source with Ruff separately from `hyprmod/ tests/`; changing its bytes requires
+updating the reviewed app SHA pin and rerunning the gate. See the
+[source-only results](docs/validation.md#remote-availability-source-only-gate-passed).
 For M3.6a's separate opt-in recovery widgets, use the same Broadway environment
 with `tests/test_scope_recovery_gui.py` and `tests/test_pair_editor_gui.py`. Also run
 `tests/test_managed_bindings_gui.py`, `tests/test_keybindings_workflow_gui.py`
@@ -183,6 +192,15 @@ Things to avoid:
 
 ## Scope
 
+- The owner selected laptop-only **Devices -> Power -> Remote availability**.
+  Default Off, explicit authorized On and owned Off, 30% battery cutoff, no re-arm.
+  Use a separately installed trusted foreground guard, never the prototype shell
+  installer/service or a user-writable privileged script. App lifetime owns its
+  lease; navigation is read-only. Keep it outside compositor persistence/owners.
+  Follow the [backend contract](integrations/linux/remote-availability/README.md).
+  Mock all privilege, bus, battery, inhibitor and power interactions in tests.
+  Installation, arming, live power/lock actions and service changes are not
+  authorized by implementation/testing. Desktop controls remain deferred.
 - Native **Appearance -> Backgrounds**: installed UI and local lockscreen
   Apply/persistence passed; desktop Apply, lockscreen rendering and owner acceptance
   remain pending. Keep the existing-library catalog,

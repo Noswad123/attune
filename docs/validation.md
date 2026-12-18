@@ -5,6 +5,626 @@ M0 checks in [ROADMAP.md](../ROADMAP.md) remain pending explicit manual acceptan
 
 ## Current status
 
+### Remote availability: normal active app-exit release passed
+
+After clarifying that each separate Turn On requires fresh administrator
+authorization, the owner explicitly requested one more exit-only attempt and
+said they would watch the full test. On **2026-12-18 UTC**, one activation and
+normal close while On succeeded, with **no Off-button click, additional activation,
+credential scripting, timeout change or automatic retry**.
+
+| Event | UTC / evidence |
+| --- | --- |
+| Verified graphical GUI launch | 20:28:50.259; `hl.exec_cmd`, result `ok` |
+| GUI identity/context | PID 275547, parent Hyprland 1086, logind session 3 |
+| Normal app registration | 20:28:52.157; nonremote |
+| Actual warning confirmation | 20:28:54.192; one Turn On |
+| Production On | 20:28:59.176; `On: armed` |
+| Independent On | 20:28:59.376; inhibitor held, new identity |
+| Independent On before close | 20:29:02.236; still matching On |
+| Normal close while On/owned/busy | 20:29:02.310 |
+| App main loop returned | 20:29:02.320; code zero, session worker still finishing |
+| Worker/release completed | 20:29:02.497; only MainThread, guard exited |
+| Monitor finished | 20:29:02.713; independent Off and integrity verified |
+
+The new guard was PID **275930**, UID **0**, start ticks **40965381**, epoch
+`1d0794cb2d854a84887700616e39b6e7`, request
+`87c1c54428fa4151b77efd6f40ec9a44`. On revision **2** transitioned to Off revision
+**3** with the **same new epoch/request**, not the earlier retained record.
+Final independent state was Off, `owner-off`, inhibitor false, guard null, and
+guard PID 275930 gone. The reason is consistent with normal app shutdown sending
+the owned Off/EOF revocation; no explicit Off button was used.
+
+Battery was 99%, lid open, baseline suspend/ignore/ignore and suspend
+`not-requested`. The controller finished with `owned=false`, `busy=false`.
+The monitor confirmed GUI exit by pidfd and `/proc` absence, without claiming
+waitpid ownership of Hyprland's child. The application's non-daemon worker was
+allowed to finish drain/reap after the GTK main loop returned; it was not killed.
+
+Before/after inventories matched **243 Python files**, repository status/diff,
+installed pins, managed/source/registry/helper files and wallpaper/blur/cache
+evidence. Authored main Lua was metadata-only. Root runtime state intentionally
+advanced to the new terminal Off record; directory, state file and singleton lock
+were retained as product state, with the lock inode preserved. Approved agent
+PID 691470 remained running and untouched. No code/policy/install/service,
+configuration or timeout change, extra inhibitor, job signal, lid-close/cutoff/
+suspend action, automated test run or commit occurred. Owned diagnostic files
+were removed after process exit and fresh Off verification.
+
+**The agreed lid-open native tests now pass: authorization, acquisition,
+heartbeat, explicit Turn Off and normal active-app-exit release.** No further
+activation is planned. Closed-lid, battery-cutoff/suspend, SSH and thermal behavior
+were not tested; owner completion review must retain those limits. Power
+ATT-0006 remains in progress for that review, not another required authentication
+loop.
+
+The owner clarified that an earlier request was approved and a later prompt was
+ignored. That explains why an ignored authorization cannot reach On, but does not
+prove every earlier failure's cause. The proposed longer pre-hello wait remains
+an optional, unapproved UX change, not implemented or necessary to complete this
+test. The current timeout, guard lease and authorization policy were unchanged.
+
+### Remote availability: exit-only retry ended before arm
+
+The owner separately approved retrying only active-session app-exit release.
+On **2026-12-18 UTC**, one native activation was attempted, with no explicit-Off
+cycle, second activation or automatic retry:
+
+| Event | UTC / evidence |
+| --- | --- |
+| Fresh eligibility | 20:01:18.624; Off, supported/allowed, open lid, 97% battery |
+| Verified `hl.exec_cmd` GUI launch | 20:01:18.646; `ok` |
+| Graphical context | GUI PID 187915, parent Hyprland 1086, logind session 3 |
+| Actual Turn On warning confirmation | 20:01:22.595 |
+| Terminal UI | 20:01:37.792; `Unknown: Authorization ended before arm` |
+| Independent Off confirmation | 20:01:38.197 |
+| Normal app exit | 20:01:38.377; code 0, only MainThread |
+| Monitor completed | 20:01:38.599; post-exit observation and integrity checked |
+
+No new On, guard identity, epoch or request was confirmed. The authorization
+stage lasted approximately **15.2 seconds**; independently retained child stderr
+or exit status was unavailable, so no specific denial, cancellation, missing-
+agent or credential diagnosis is claimed. Final observation was Off/no inhibitor,
+guard null, 97% battery, lid open and suspend `not-requested`, with unchanged
+suspend/ignore/ignore baseline. It retained the **previous successful cycle's**
+epoch/request, revision 4 and `owner-off` reason. Those old records do not prove
+release of a newly activated session.
+
+GUI exit was confirmed by pidfd and `/proc` absence, not a monitor-owned waitpid.
+No non-daemon worker remained. Before/after checks matched **243 Python files**,
+repository status/diff, installed pins, protected managed/source/registry/helper
+paths and inventoried wallpaper/blur cache evidence. Authored main Lua was
+metadata-only. Existing root guard runtime files were unchanged and retained as
+product state; approved agent PID 691470 stayed running and untouched. Exact
+owned diagnostics were removed after exit and fresh Off confirmation.
+
+No policy/install/source/service change, job signal, credential scripting, added
+inhibitor, lid-close/cutoff/suspend action, automated test or commit occurred.
+**Active-session exit release remains unverified.** The earlier native On/Off
+pass remains valid as its own checkpoint.
+
+#### Read-only authorization timing review
+
+Source inspection and independent architectural review identified an app UX
+defect: `Controller._session` initializes its pre-hello deadline with the same
+15-second `LEASE_NS` used for the guard's safety lease. Thus human authorization
+and backend startup share a deadline intended for the post-start guard. The
+unarmed timeout closes control and may terminate the unarmed child; final exit
+mapping can then overwrite the local timeout cause with the generic pre-arm
+message. This timing is consistent with the two recent failures, but does not
+prove their historical causes. Read-only journal classification established no
+additional specific authentication outcome; no credentials were exposed.
+
+The recommended **not-yet-implemented** correction is a separate bounded
+120-second authorization/startup wait, preserving phase-specific timeout and
+cancellation reasons. Keep the installed guard's 15-second arm/active lease,
+five-second heartbeat, stale-evidence limits, cancellation/EOF safeguards and
+no-kill-after-possible-arm rules unchanged. It needs no backend/policy reinstall
+or SHA-pin change. The bounded live-operator approval did not authorize source
+edits. If the owner selects that correction, obtain fresh approval, implement
+mocked fake-clock regressions and rerun the contributor gate before live
+validation of the changed code. Later approval of a retry with the existing
+timeout is a separate operator decision, not authorization to implement the fix.
+
+### Remote availability: native On and Off passed, active exit pending
+
+On **2026-12-18 UTC**, after fresh owner unlock/readiness checks, the approved
+lid-open test ran in the normal graphical session. A first legacy `hyprctl dispatch
+exec` request failed in this compositor's Lua parser before creating an app or
+attempting authentication. Installed API declarations and a read-only live type
+assertion then verified `hl.exec_cmd`. The subsequent GUI launch used only the
+approved one-shot `hyprctl eval` launch expression, not a config reload, authored
+main-Lua read or privilege fallback. No continuous observation across preparation
+and launch is claimed.
+
+At **19:34:59.920 UTC**, the verified launch returned `ok`; GUI PID **84315** was
+parented by Hyprland **1086**. Read-only logind `GetSessionByPID` confirmed
+**session 3**, initially and before each phase. App registration was nonremote.
+The driver waited for Continue's actual GTK mapping/allocation, then used real
+Continue, Power navigation, Turn On and warning-confirmation buttons. Production
+methods were not replaced, and no credential input was scripted or stored.
+The approved desktop agent **691470** remained active and boot-disabled.
+
+#### Explicit On and Off passed
+
+| Event | UTC / evidence |
+| --- | --- |
+| First real warning confirmation | 19:35:06.491 |
+| Production On observed | 19:35:22.120; UI subsequently `On: armed` |
+| Independent On confirmation | 19:35:22.715; revision 2, inhibitor true |
+| Heartbeat/hold confirmation | 19:35:30.117; revision 3, same identity |
+| Actual Turn Off | 19:35:30.159 |
+| Terminal UI | 19:35:30.715; `Off: owner-off`, revision 4, owned/busy false |
+| Independent release confirmation | 19:35:31.123; inhibitor false, guard exited |
+
+Verified guard identity was PID **84740**, UID **0**, start ticks **40642645**,
+epoch `c59f7054eeaa41e89b96cfd11531ca21`, request
+`bd4bac4a0a8848c2bed36697523b06f5`. Independent observation confirmed the matching
+owned lid-switch inhibitor and a roughly **7.4-second** hold with heartbeat
+revision advancement. Public On correctly had `owned=true`, `busy=true` and
+`snapshot.kind="snapshot"`. Battery was 97%, lid open and suspend
+`not-requested`. This is native authorization/acquisition/explicit-release
+evidence, not merely process activity or a mocked result.
+
+#### Second activation did not reach arm
+
+After fresh Off eligibility and session checks, the second real warning
+confirmation was clicked at **19:35:33.673 UTC**. At **19:35:49.691 UTC**, the UI
+reported **`Unknown: Authorization ended before arm`**. Controller ownership and
+busy were false, its snapshot absent and worker completed. No second On identity
+or epoch was confirmed, so closing an actively On application was not exercised.
+The authorization stage lasted approximately 16 seconds; the driver did not
+extend the production deadline. Child exit code/stderr was not independently
+retained, so denial, cancellation, missing agent or a specific timeout cause is
+not asserted. No automatic retry occurred.
+
+Independent observation confirmed Off at **19:35:49.890 UTC**. Normal window
+close completed at **19:35:50.075 UTC**, app exit zero with only MainThread
+remaining. The monitor observed GUI pidfd exit and `/proc` absence; Hyprland
+owned/reaped this GUI child, not the monitor. App workers reaped their own guard
+children, and guard PID 84740 was gone. Post-exit observation completed before
+**19:35:50.305 UTC**: Off, inhibitor false, guard null, `owner-off`, revision 4,
+retaining the first successful epoch/request. Battery stayed 97%, lid open,
+baseline suspend/ignore/ignore and suspend `not-requested`.
+
+Native activation intentionally created retained product evidence:
+
+```text
+/run/attune-remote-availability             root:root 0755
+/run/attune-remote-availability/lock        root:root 0600
+/run/attune-remote-availability/state.json  root:root 0644
+```
+
+These are the guard's normal runtime/Off records, not diagnostic artifacts to
+delete or roll back. Before/after inventories matched repository status/diff,
+**243 Python files**, installed pins/metadata, protected managed/source/registry
+paths and wallpaper/image/blur/cache evidence. Authored main Lua was metadata-only.
+No source/policy/install edit or explicit service-control action, job signal,
+extra inhibitor, closed-lid/cutoff/suspend or automated test action occurred.
+The exact owned disk-backed diagnostic directory was removed after GUI/worker
+exit and final Off verification.
+
+**Native authorization, lid-switch acquisition, heartbeat and explicit Turn Off
+passed on Megatron. Active-session app-exit release remains unverified because
+the second authorization ended before arm; closed-lid/cutoff and broader hardware
+acceptance remain outside this run.** Power ATT-0006 stays in progress. A retry
+of only the exit-release phase requires another explicit approval; administrator
+authorization is intentionally not retained by this feature policy. Earlier
+failed/read-only checkpoints remain historical evidence, not additional passes.
+
+### Remote availability: session authorization agent started
+
+After the owner explicitly approved starting the existing authorization agent
+without boot enablement and retrying the bounded lid-open tests,
+`systemctl --user start hyprpolkitagent.service` succeeded on
+**2026-12-18 at 01:15:39 UTC**. The pre-existing vendor unit/binary were root-owned
+with modes 0644/0755, and its required user-manager `WAYLAND_DISPLAY=wayland-1`
+was already present. No environment import, package installation or policy change
+was needed.
+
+Follow-up service evidence was `active/running`, MainPID **691470**, result
+`success`, conditions passed, and zero restarts. `UnitFileState` remained
+**disabled** before and after: no enable, boot link or daemon reload was performed.
+The UTC journal confirmed connection to Hyprland and registration of the polkit
+agent for **session 3**. This is actual agent startup/registration evidence, not a
+successful authentication or proof that every caller context can receive a prompt.
+
+The agent is intentionally left running as the approved session authorization
+service, not an orphaned diagnostic process. It is not the Remote availability
+guard, and no prototype/power service was started.
+
+The live retry did **not** launch: `hyprlock` PID **2558018** was present before
+and after agent startup. No lock bypass, Turn On, confirmation, pkexec/arm,
+inhibitor acquisition or power action was performed. A fresh installed read-only
+snapshot reported Off, inhibitor false, no guard/epoch, supported eligibility,
+open lid and 99% battery, with unchanged suspend/ignore/ignore baseline and
+suspend `not-requested`.
+
+No app/backend source, installed asset or authorization rule changed. No test
+rerun, commit, push or temporary diagnostic artifact was created. **A fresh owner
+unlock is still needed before retrying the approved On/Off and active-exit tests.**
+Agent registration alone does not close those live acceptance gates; Power
+ATT-0006 remains in progress.
+
+### Remote availability: authorization attempt failed after approved blocker release
+
+The owner explicitly approved stopping the identified keep-awake job and
+continuing the lid-open test. On **2026-12-16 at 15:03:23.749 UTC**, pidfds and
+UID/parent/executable/argument/start-time checks bound the exact job and children.
+SIGTERM was sent only to `sleep infinity` PID **2154505**. Parent inhibitor
+**2154495** and its private fallback `pkttyagent` **2154496** exited naturally;
+all three were gone by **15:03:23.751 UTC**. Terminal zsh **440326** on `pts/6`
+was preserved and never signaled. The job was not recreated.
+
+The blocking shutdown/sleep/idle row disappeared. All other inhibitor rows
+remained unchanged: UPower **173885**, hypridle **1193** and NetworkManager **728**,
+each a sleep delay inhibitor. Fresh eligibility was Off, supported, activation
+allowed, open lid and 97% battery, with unchanged suspend/ignore/ignore baseline.
+Removing the approved blocker restored normal idle/sleep policy; no separate
+power request was sent.
+
+The corrected native UI driver ran without the previous readiness/cleanup stall:
+
+- **15:03:24.373 UTC:** normal app registration was nonremote.
+- Continue initially existed unmapped at 0 x 0. The driver waited for a GTK frame;
+  at **15:03:25.037 UTC** it was mapped/allocated at 284 x 24 in the 1512 x 896
+  window, and the actual button was clicked.
+- Power navigation displayed `Off: off`, battery 97%, cutoff 30%, supported
+  capability and suspend `not-requested`.
+- After fresh eligibility, the actual page Turn On button was clicked once.
+  The real `Turn On Remote Availability?` dialog showed the complete production
+  warning and cancel defaults. Its actual mapped/allocated Turn On button was
+  clicked once at **15:03:26.253 UTC**, again after a fresh eligibility read.
+- **15:03:26.436 UTC:** the page reported
+  **`Unknown: Authorization denied or failed`**. The controller worker completed,
+  with `owned=false`, `busy=false` and no snapshot. This follows the production
+  pre-arm exit-127 branch, but the child exit code/stderr was not independently
+  captured. No exact new `No authentication agent` diagnosis is inferred.
+
+There was no verified On, guard PID, epoch, heartbeat or On hold. Phase 1 did not
+pass; phase 2 was not attempted, and there was no automatic retry. A fresh read
+at **15:03:26.636 UTC** confirmed Off. Normal close completed at
+**15:03:26.822 UTC**, code zero with only MainThread remaining; the supervisor
+finished at **15:03:27.289 UTC**. Final fresh state was Off/no inhibitor, null
+epoch/request/guard, revision zero, 97% battery, open lid, supported eligibility
+and suspend `not-requested`. The guard runtime/lock/state remained absent.
+
+Subsequent read-only diagnosis found the feature action registered with the
+existing PolicyKit authority and the exact installed executable annotation.
+Its implicit authorization values were 2/2/2. The installed
+`hyprpolkitagent.service` was loaded but inactive/dead, MainPID zero; its required
+user-manager `WAYLAND_DISPLAY=wayland-1` was present. The diagnostic caller did
+not belong to a known login session. These are actionable context observations,
+not a proven single cause of exit 127. The selected journal window had no matching
+pkexec/polkitd entries, so no additional authentication result was established.
+No agent was started, enabled or repaired; no policy was weakened.
+
+Source, repository status/diff, **243 Python files**, installed pins/metadata,
+protected outputs, source shortcuts and wallpaper/cache inventory were unchanged.
+Authored main Lua was checked as metadata only. No compositor Save, source/install
+edit, unrelated signal, service control, fallback authorization, new inhibitor,
+lid-close/cutoff/suspend test, automated test rerun, commit or push occurred.
+Owned diagnostics were removed after app/worker reaping and fresh Off verification.
+
+**Authorization was attempted but did not succeed; live On/Off and active-exit
+release remain unverified.** Starting the installed desktop authorization agent
+for this session and any subsequent retry require explicit owner approval. Do not
+infer native activation success from successful eligibility or policy discovery.
+
+### Remote availability: preflight refused an existing sleep blocker
+
+After the owner's next unlock, fresh preflight on **2026-12-16 at 13:05 UTC**
+found the desktop unlocked but did not permit the live test. The installed
+read-only snapshot returned `state=unknown`, `capability=unavailable`,
+`activation_allowed=false`, reason `suspend-unavailable`, and no guard/epoch.
+Unlike the earlier successful eligibility reads, this is not a confirmed-Off
+readiness result.
+
+A separate read-only, no-auto-start logind query identified the current reason:
+`CanSuspend` returned **`inhibited`**. Neither sleep nor shutdown preparation was
+active, and the lid was open. `ListInhibitors` reported one blocking sleep row:
+
+```text
+what: shutdown:sleep:idle
+who: sleep infinity
+mode: block
+uid: 1000
+pid: 2154495
+```
+
+Read-only process inspection matched `systemd-inhibit sleep infinity`, parent
+`zsh` PID 440326 on `pts/6`. This is a separate existing keep-awake job, not an
+Attune guard. No Attune/Arcana feature inhibitor row was reported. The root guard
+runtime directory remained absent, and installed asset hashes/ownership/modes
+still matched their reviewed pins.
+
+The readiness refusal is consistent with the selected safety contract: do not
+arm when normal suspend capability is inhibited, and do not weaken the fallback
+or remove another owner's inhibitor automatically. No app window, confirmation,
+interactive authorization, `run`/arm, inhibitor acquisition, power/service action,
+process termination or retry occurred. No diagnostic artifacts were created.
+The corrected GUI driver was not exercised because preflight stopped first.
+
+**The live On/Off and active-exit phases remain unverified.** Removing the
+specific existing blocker needs separate owner consent and restores ordinary
+idle/sleep policy; its terminal and unrelated jobs must not be stopped. After
+any approved change, collect fresh lid-open/battery/capability evidence before
+continuing within the original bounded test scope. No full-suite rerun or new
+product failure is claimed from this environmental refusal.
+
+### Remote availability: activation attempt stopped before arming
+
+The owner explicitly authorized a short lid-open On/Off test and a second
+activation followed by normal app-exit release, without lid-close, cutoff or
+suspend testing. Fresh preflight on **2026-12-16 at 03:19 UTC** found an unlocked
+session, Off/no inhibitor, supported eligibility, open lid and 96% battery.
+The actual attempt did not reach either activation phase:
+
+- **03:23:53.784 UTC:** normal app launched; registration was nonremote.
+- **03:23:55.875 UTC:** the diagnostic driver rejected Continue as not yet fully
+  ready. Its combined visible/mapped/sensitive/positive-allocation test failed,
+  but individual flags/dimensions were not recorded. Finding the correct unique
+  button was not proof that GTK had completed its first frame. This was a harness
+  readiness failure, not a demonstrated product/authentication failure.
+- The first normal close request did not complete shutdown. The driver's closing
+  stage then failed to monitor dialogs or reissue ordinary close requests, and
+  excluded cleanup from its watchdog. A later relock check triggered another
+  normal close; app exit was **03:33:56.199 UTC**, code **0**, with only MainThread
+  remaining. A modal consuming the first close is plausible but was not logged
+  or proven. No forced close or process kill occurred.
+- **04:11:58.999 UTC:** final fresh read-only verification found Off, inhibitor
+  false, no guard/epoch/request, revision zero, open lid, 99% battery, supported
+  eligibility and suspend `not-requested`. Baseline remained
+  suspend/ignore/ignore. The approximately 38-minute gap after app exit was not
+  explained by retained diagnostics; continuous observation is not claimed.
+
+No Turn On button, confirmation, pkexec authentication, arm, guard or inhibitor
+acquisition occurred. The second phase was not attempted. The earlier missing
+authentication-agent condition was therefore neither reproduced nor resolved.
+Root guard runtime/lock/state remained absent, and app/supervisor were reaped.
+
+The failed driver also had incorrect prospective On assertions: the controller
+keeps `busy=True` while its owned session worker exists, and the verified public
+view carries `snapshot.kind="snapshot"`, not the incoming stream's `state` kind.
+Those assertions were never reached live. Future diagnostics must follow the
+actual state/ownership/fresh-evidence contract, wait for GTK frame readiness,
+monitor ordinary dialog/window closure, and flush available output promptly.
+These are harness corrections, not a reason to weaken production checks.
+
+Repository status/diff, **243 Python files**, installed backend/policy and other
+captured protected outputs remained unchanged. However, wallpaper cache-directory
+and lockscreen-symlink metadata changed during the run. A later check found the
+same symlink target and unchanged image SHA-256
+`78c0a9d04cd15c96d4db5f62ce3a99779359b9e618a027af60bbbe9d1f15789c`.
+No actor attribution or fully unchanged-cache claim is made, and no cache rollback
+was performed. No source/install edit, service/policy action, power action, test
+rerun, commit or push occurred. Owned disk-backed diagnostics were removed only
+after process exit and fresh Off verification.
+
+**Neither live activation phase passed.** The session relocked, so a fresh owner
+unlock and corrected startup/cleanup driver are needed before another attempt.
+Earlier read-only UI evidence below remains its own successful checkpoint, not
+proof of native authentication, On/Off or active-session exit release.
+
+### Remote availability: installed read-only Power UI passed
+
+On **2026-12-16, 03:07:57.611–03:08:06.687 UTC**, after a fresh owner unlock,
+the installed editable runtime passed normal nonremote app registration, normal
+legacy-clear startup, the actual onboarding Continue button, Power sidebar
+navigation and one explicit Power Refresh. Hyprlock absence and the verified
+Hyprland instance/PID/socket were rechecked before launch and each GUI action.
+The run used `.venv/bin/python -B`, real HOME/XDG and normal Wayland; no production
+method was replaced. Navigation/Refresh used actual GTK widget callbacks, not
+physical mouse input.
+
+Both initial entry and Refresh displayed **`Off: off`**, `macsmc-battery: 97%`,
+30% cutoff, supported capability and `not-requested` suspend result. Snapshots
+reported Off, activation allowed, lid open and unchanged suspend/ignore/ignore
+main/external-power/docked policy. Controller generation advanced **3 -> 6** and
+the snapshot observation timestamp advanced, establishing a fresh read.
+
+**Turn On** was sensitive but never clicked; **Turn Off** was insensitive and
+**Refresh** sensitive after completion. Status, battery details, controls and
+warnings were mapped and fully within the measured GTK viewport after reveal.
+The warnings included the bag hazard, app-exit lifetime, 30% cutoff, errors/no
+re-arm and reachability/lease limits. State and sensitivity remained stable for
+a **2.06-second** mapped hold. Controller was not busy, owned no session and had
+no activation worker. The editor remained clean with no writer owner; Audio and
+Network observations remained unused.
+
+Normal `window.close()` and application shutdown completed with no owned guard
+to revoke. App and supervised child exited **0**, with no windows and only
+`MainThread` remaining; the child was reaped. No warning, error or authorization
+prompt was captured. Bounded child output was 12,834 bytes, below 64 KiB. The idle
+shutdown is not a live test of closing an actively armed session.
+
+Before/after checks matched installed backend/policy pins, root ownership/modes
+and routes; wallpaper/image/blur/cache state; fixed managed-output/source routes
+and the actual installation-record path; repository status/diff and **243 Python
+source hashes**. Authored main Lua was checked as metadata only, never read.
+`/run/attune-remote-availability` remained absent. No Turn On/Off, confirmation,
+authentication test, privileged run, arm frame, inhibitor, compositor Save,
+power/service/network/audio action, code edit, install or test rerun occurred.
+The exact disk-backed diagnostic directory was removed after process reaping.
+
+**Installed read-only Power UI passed on Megatron. Live administrator
+authorization, On/Off, active-session exit release and hardware cutoff/suspend
+acceptance remain unverified and require separate approval.** Mapped widget/
+viewport evidence is not physical-screen pixel or power-behavior proof. The
+previous missing-authentication-agent issue is not claimed resolved; Power
+ATT-0006 remains in progress, and no new full-suite result or waiver is claimed.
+
+### Remote availability: read-only backend readiness passed
+
+On **2026-12-14 at 13:02 UTC**, the owner approved continuing with read-only
+readiness, not activation. The installed editable runtime called
+`remote_availability.observe()` with its absolute `.venv/bin/python -B`.
+Installation trust, the installed backend's `api-v1 snapshot` and strict snapshot
+validation completed successfully. The observation reported:
+
+| Field | Observed value |
+| --- | --- |
+| State / inhibitor held | `off` / `false` |
+| Capability / activation allowed | `supported` / `true` |
+| Reason / guard / epoch | `off` / null / null |
+| System battery / minimum | `macsmc-battery`, 96% / 96% |
+| Cutoff / lid | 30% / open |
+| `HandleLidSwitch` | `suspend` |
+| `HandleLidSwitchExternalPower` | `ignore` |
+| `HandleLidSwitchDocked` | `ignore` |
+| Suspend result | `not-requested` |
+
+This is point-in-time backend eligibility evidence, not authorization to Turn On,
+proof of future battery state or assurance of uninterrupted SSH. No `api-v1 run`,
+arm frame, authorization request, inhibitor acquisition, suspend or service change
+was performed. Existing baseline policy was observed, not edited. The older
+prototype was not adopted or started. No code, installed asset or persistent
+runtime changed, and no temporary diagnostic artifacts were created.
+
+The installed Power-page UI check did **not** run: preflight found active
+`hyprlock` PID **206619**, so no Attune window was launched or lock bypassed. The
+backend read was separate and read-only. After a fresh owner unlock, the remaining
+UI step is normal app startup, Power navigation/Refresh and displayed-state/button
+verification only, without clicking Turn On. Live authorization-agent availability,
+On/Off, real inhibitor lifecycle and cutoff/hardware acceptance remain unverified.
+The earlier missing-agent error is not claimed resolved.
+
+**Backend readiness passed on Megatron; installed Power UI and activation
+acceptance remain pending.** No new full-suite result or waiver is claimed;
+the source-only automated gate remains the earlier separate record.
+
+### Remote availability: installation file checks passed
+
+On **2026-12-14 at 02:50 UTC**, after explicitly approving installation, the owner
+reported installing the two reviewed assets from a local Megatron terminal.
+Noninteractive sudo had required a password in the agent session; pkexec then
+reported `No authentication agent found`. Neither attempt installed anything.
+The owner performed the installation locally rather than sharing credentials or
+changing authorization rules.
+
+Read-only verification found:
+
+| Installed asset | Owner/group | Mode | Links | Bytes |
+| --- | --- | --- | --- | --- |
+| `/usr/local/libexec/attune-remote-availability` | root:root | 0755 | 1 | 34,772 |
+| `/usr/share/polkit-1/actions/io.github.jdawson.Attune.RemoteAvailability.policy` | root:root | 0644 | 1 | 755 |
+
+Both SHA-256 values matched the reviewed source and app pins:
+
+```text
+backend: 7221ada6743dea450a0deaf0bcc0042699d27641cf8efb0e889dacc10bff4820
+policy:  c6e11d952a91c7ee8a13bceca90c36dd94c813a687a9ccef78ef33febf55f58b
+```
+
+The installed editable runtime's `.venv/bin/python -B` called only
+`remote_availability.verify_installation()`, which passed. This verifies fixed
+asset bytes, safe root-owned ancestry/leaf routes, the isolated-interpreter
+shebang, and trusted interpreter/pkexec paths. It does not execute the backend,
+query batteries or power services, or establish polkit-agent availability/action
+recognition. The earlier authentication-agent error is not claimed resolved by
+copying the files.
+
+No backend `snapshot` or `run`, Power-page launch/Refresh, activation, inhibitor,
+suspend, service action or prototype change was performed during verification.
+No app/backend source or persistent runtime changed. No test/build artifacts were
+created, and no full-suite rerun or new live acceptance is claimed. Existing
+source-only test results below remain separate evidence.
+
+**The reviewed installation is verified on this machine. Read-only readiness,
+live authorization/On/Off and hardware cutoff/suspend remain unverified and need
+their own approved scope.** Power ATT-0006 remains in progress.
+
+### Remote availability: source-only gate passed
+
+On **2026-12-12 UTC**, the laptop-only Devices -> Power implementation and new
+standalone integration assets passed source-only validation on
+`52e75893ff89b8b713206db6684ad6c6d789f131` plus the uncommitted Remote availability
+changes. The Dotfiles prototype/service was not modified or used as the backend.
+See the [ownership contract](architecture.md#laptop-remote-availability) and
+[fixed-path protocol/setup boundary](../integrations/linux/remote-availability/README.md).
+
+| Check | Result | Wall time |
+| --- | --- | --- |
+| Initial focused core/guard tests | 188 passed, 42 subtests passed | 3.97 s |
+| Ruff 0.15.13 check/fix and format, `hyprmod/ tests/` | Passed; 243 files unchanged | 0.28 s |
+| Standalone pinned backend Ruff check/format-check | Passed; 1 file already formatted | 0.05 s |
+| Normal-project Pyright 1.1.414 | 0 errors, 234 GI warnings; 243 files | 15.69 s |
+| Intact full pytest | 5,816 passed, 897 skipped, 182 warnings, 42 subtests passed | 2,414.01 s |
+| Six isolated opt-in GUI suites | 374 passed, 2 skipped, 824 warnings | 17.34 s |
+| Copied Backgrounds helper contract | 1 passed | 3.07 s |
+
+The full suite was one fresh intact run with no filters or added exclusions; it
+supersedes an earlier implementer's 120-second timeout, not a sum of partial
+runs. GUI/helper opt-ins were unset for the full suite. It completed within a
+3,600-second budget. Pytest reported **2,412.43 seconds** full-suite execution,
+**16.19 seconds** GUI, **2.38 seconds** copied-helper and **3.39 seconds** focused
+core/guard. Pyright analysis took **15.26 seconds**. Total gate wall time was
+**2,456.51 seconds**. Every final command exited zero; whitespace checks passed.
+
+The GUI run explicitly enabled `ATTUNE_GUI_SMOKE=1` for `test_power_page_gui.py`,
+`test_backgrounds_page_gui.py`, `test_gui_smoke.py`, `test_network_page_gui.py`,
+`test_audio_page_gui.py` and `test_bluetooth_page_gui.py`. These are six selected
+suites, not every opt-in widget suite. The separate helper contract explicitly
+selected the existing wallpaper source and used isolated copied helper/consumer
+fixtures with guarded external commands. Earlier image/blur live evidence is not
+Remote availability evidence.
+
+All battery, bus, privilege, inhibitor and power interactions were mocked. Actual
+Gio UnixFDList and GLib variant tests were **bus-free**, using pipe descriptors
+whose originals and duplicates were cleaned up. Tests cover fixed installation
+trust, every intermediate interpreter alias hop, 31/30/29 and lost batteries,
+safe baseline actions, strong/weak sleep blockers, acquisition uncertainty,
+revocation during cutoff handling, stale/boot/PID/owner identity, lease expiry,
+authorization cancellation/late completion, UI freshness and revision ordering.
+No backend CLI, pkexec, installation, service, live system-bus query, inhibitor,
+suspend/power request, SSH or live application UI was performed.
+
+Independent guard/app safety reviews initially found unsafe intermediate-alias
+trust, uncertain acquisition presented as Off, stale positive observations,
+postcheck revision/content races and a missing native-page test mock. Fixes and
+regressions were completed before this final gate; both follow-up reviews found
+no remaining material P1/P2 issue in their respective scopes. Contributor
+self-review found no material quality issue. Source review and these tests do not
+establish actual polkit-agent, system-bus or hardware behavior.
+
+The fixed backend and policy bytes matched their app pins before and after:
+
+```text
+backend: 7221ada6743dea450a0deaf0bcc0042699d27641cf8efb0e889dacc10bff4820
+policy:  c6e11d952a91c7ee8a13bceca90c36dd94c813a687a9ccef78ef33febf55f58b
+```
+
+Ruff made no changes. Content comparisons confirmed application/tests,
+integration source/policy, project configuration/lockfile and selected wallpaper
+source assets unchanged throughout validation. No dependency sync or persistent
+`.venv` modification occurred. Tools were Python **3.14.10**, pytest **9.0.3**,
+Ruff **0.15.13**, Pyright **1.1.414**, PyGObject **3.58.1**, Cairo **1.29.2** and GI
+stubs **2.17.0**. Cached Python archives were checked against `uv.lock`, and cached
+Pyright against its SHA-512 content address. Pyright is **not lock-exact 1.1.409**;
+its 234 warnings are GI `reportMissingModuleSource`. Pytest retains GdkPixbuf,
+GTK, Gio and asyncio deprecations. This is not warning-free validation.
+
+HOME, all XDG/runtime/temp paths and caches were isolated before Python startup
+in unique verified disk-backed `~/.cache/agent-test-runs` storage. Private
+activation-disabled D-Bus/Broadway replaced unavailable Xvfb; host compositor,
+system-bus and audio endpoints were unavailable. Existing Nix fetch tests retained
+permitted GitHub access, so this was not network-disabled. Output retained a
+bounded 1 MiB tail per command; terminal summaries were available even where the
+full verbose log exceeded that cap. The socket-fixture path was checked at 86
+bytes, below the platform's 108-byte limit.
+
+All owned children were stopped/reaped, restrictive fixture permissions restored
+and exact run artifacts removed. A separate final check found `agent-test-runs`
+empty. Shared caches and saved session history were preserved. No commits or
+pushes were made.
+
+**Source implementation and offline validation passed. The trusted backend/policy
+have not been installed by this work; live authorization, On/Off, real inhibitor
+lifecycle, cutoff/suspend and native hardware acceptance remain unverified and
+require separate approval.** Power ATT-0006 remains in progress. The foreground
+guard's cooperative lease has no independent watchdog or hard real-time safety
+guarantee, and the weak-sleep-blocker preflight is not atomic against new blockers.
+
 ### Lockscreen blur: automated gate passed
 
 On **2026-12-12 UTC**, ATT-0008's staged Off-by-default switch and separate

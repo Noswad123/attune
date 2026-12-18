@@ -23,6 +23,7 @@ from hyprmod.core import (
 from hyprmod.core import input as input_config
 from hyprmod.core.editor_layout import CanonicalPairLayout
 from hyprmod.core.focused_ui import PAGE_IDS, ReviewSnapshot, filter_schema
+from hyprmod.core.remote_availability import Controller
 from hyprmod.core.scoped_config import ScopedConfig
 from hyprmod.core.scoped_review import GroupReviewPlan
 from hyprmod.core.scopes import Scope
@@ -42,6 +43,7 @@ from hyprmod.pages.managed_bindings import ManagedBindingsPage
 from hyprmod.pages.monitors import MonitorsPage
 from hyprmod.pages.network import NetworkPage
 from hyprmod.pages.pending import PAIR_REVIEW_FAILURE_GUIDANCE, PendingChangesPage
+from hyprmod.pages.power import PowerController, PowerPage
 from hyprmod.pages.scope_recovery import ScopeRecoveryPage
 from hyprmod.pages.section import SectionPage
 from hyprmod.pages.settings import SettingsPage
@@ -70,9 +72,16 @@ CSS_PATH = Path(__file__).parent / "style.css"
 
 
 class HyprModWindow(Adw.ApplicationWindow):
-    def __init__(self, *, pair_layout: CanonicalPairLayout | None = None, **kwargs):
+    def __init__(
+        self,
+        *,
+        pair_layout: CanonicalPairLayout | None = None,
+        remote_controller: PowerController | None = None,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self.pair_layout = pair_layout
+        self._remote_controller = remote_controller or Controller(enabled=False)
 
         self.set_title("Attune")
         self.set_default_size(900, 650)
@@ -120,6 +129,7 @@ class HyprModWindow(Adw.ApplicationWindow):
         self._pending_page: PendingChangesPage | None = None
         self._health_page: HealthPage | None = None
         self._audio_page: AudioPage | None = None
+        self._power_page: PowerPage | None = None
         self._network_page: NetworkPage | None = None
         self._backgrounds_page: BackgroundsPage | None = None
         self._backups_page: BackupsPage | None = None
@@ -267,6 +277,7 @@ class HyprModWindow(Adw.ApplicationWindow):
                 "bluetooth",
                 "audio",
                 "network",
+                "power",
                 "backgrounds",
             }:
                 page = self._page_stack.get_child_by_name(name)
@@ -519,6 +530,13 @@ class HyprModWindow(Adw.ApplicationWindow):
         )
         self._page_titles["audio"] = "Audio"
         self._audio_page.bind_lifecycle(self)
+        self._power_page = PowerPage(self._remote_controller, toast=self.show_toast)
+        self._page_stack.add_named(
+            self._power_page.build(header=self._make_page_header("Power")), "power"
+        )
+        self._page_titles["power"] = "Power"
+        self.connect("unrealize", self._power_page.close)
+        self.connect("destroy", self._power_page.close)
         self._network_page = NetworkPage()
         self._page_stack.add_named(
             self._network_page.build(header=self._make_page_header("Network")), "network"
@@ -1020,6 +1038,8 @@ class HyprModWindow(Adw.ApplicationWindow):
                 self._health_page.ensure_loaded()
             if gid == "audio" and self._audio_page is not None:
                 self._audio_page.ensure_loaded()
+            if gid == "power" and self._power_page is not None:
+                self._power_page.ensure_loaded()
             if gid == "network" and self._network_page is not None:
                 self._network_page.ensure_loaded()
             if gid == "backgrounds" and self._backgrounds_page is not None:

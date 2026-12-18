@@ -15,6 +15,7 @@ UTILITY_PAGES = (
     "bluetooth",
     "audio",
     "network",
+    "power",
     "backgrounds",
 )
 PAGE_IDS = frozenset((*SCHEMA_PAGES, *SECTION_PAGES, *UTILITY_PAGES, "search"))

@@ -75,6 +75,18 @@ Historical upstream releases remain in [CHANGELOG.md](CHANGELOG.md).
   yet verified. See the [Audio boundary](docs/architecture.md#audio-output-selection).
   The adapter uses `PULSE_SERVER` or the session's `$XDG_RUNTIME_DIR/pulse/native`
   endpoint, not `client.conf` server discovery, and disables libpulse autospawn.
+- **Devices -> Power -> Remote availability**: explicit, temporary laptop-only
+  Turn On/Turn Off, with administrator authorization and a separately installed
+  trusted backend. Default Off; refuses activation at or below 30% on any system
+  battery and releases at cutoff or monitoring failure. Closing Attune ends its
+  mode; leaving the page does not. No automatic re-arm, desktop sleep control or
+  compositor Save/Undo. Normal lid/AC/docked policy is not rewritten, and Off is
+  not a promise that closing the lid will suspend. Never carry an awake closed
+  laptop in a bag. Source and isolated checks passed; installation file/trust
+  checks, readiness/UI, native lid-open On/Off and active-app-exit release passed
+  on Megatron. Closed-lid/cutoff, SSH and thermal behavior remain unverified. See the
+  [backend/setup boundary](integrations/linux/remote-availability/README.md) and
+  [validation](docs/validation.md#remote-availability-normal-active-app-exit-release-passed).
 - Devices: draft-only Keyboard, Mouse and Touchpad controls, 15 keys in 14 rows.
 - Bluetooth: **Devices -> Bluetooth -> Open Bluetooth Manager** opens Blueman in a
   separate window for discovery, pairing and connections. Requires `blueman-manager`
@@ -201,6 +213,29 @@ with recorded tool-version, warning and display qualifications. The later
 passed UI Apply and local persistence without launching a lockscreen. Desktop
 Apply, actual lockscreen rendering and owner acceptance remain pending; no waiver
 is claimed.
+
+### Remote availability
+
+Open **Devices -> Power**, then Refresh to read the configured laptop's support,
+system batteries and effective backend state. Missing/untrusted installation
+disables Turn On and explains the administrator setup requirement. Setup is not
+performed by opening the page, `make install` or the prototype's service.
+
+**Turn On** requires an explicit warning confirmation and platform administrator
+authorization. Pending is not On: the trusted guard must confirm its lid-only
+inhibitor after fresh capability/battery checks. It refuses incompatible lid
+actions, existing lid ownership and unsafe or unreadable battery data. **Turn Off**
+revokes only this app's session without another password prompt. Closing Attune
+also revokes it; navigation, Refresh and compositor saves do not.
+
+At 30% or below, or when active battery monitoring fails, the guard releases its
+inhibitor before possibly requesting normal suspend for a freshly confirmed
+closed lid. Explicit Off/exit requests no suspend itself, but baseline policy may
+then act. No lock/display policy, global sleep inhibitor or SSH guarantee is added.
+Five-second checks and a 15-second lease are not hard real-time guarantees, and
+there is no independent watchdog for a completely stalled guard. Read the
+[integration contract](integrations/linux/remote-availability/README.md) before
+separately approving installation or hardware testing.
 
 ### Existing source shortcuts
 

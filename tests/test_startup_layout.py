@@ -79,6 +79,15 @@ def assessment(startup, mode="legacy-clear"):
 
 
 class TestStartupGate:
+    def test_shutdown_revokes_app_session_without_a_writer_veto(self, monkeypatch):
+        controller = MagicMock()
+        app = SimpleNamespace(remote_controller=controller)
+        shutdown = MagicMock()
+        monkeypatch.setattr(main.Adw.Application, "do_shutdown", shutdown)
+        main.HyprModApp.do_shutdown(cast(main.HyprModApp, app))
+        controller.close.assert_called_once_with()
+        shutdown.assert_called_once_with(app)
+
     def test_probe_is_off_gtk_before_editor_and_activation_is_coalesced(self, startup):
         app = startup.app
         startup.probe.return_value = entry(startup)
@@ -257,7 +266,7 @@ class TestStartupGate:
         class Editor:
             def __init__(self, **kwargs):
                 assert app._config_error_window is old
-                assert kwargs == {"application": app}
+                assert kwargs == {"application": app, "remote_controller": app.remote_controller}
                 created.append(self)
                 self.present = MagicMock()
 
@@ -281,9 +290,10 @@ class TestStartupGate:
         created = []
 
         class Editor:
-            def __init__(self, *, application, pair_layout):
+            def __init__(self, *, application, pair_layout, remote_controller):
                 assert application is app
                 assert pair_layout is pair
+                assert remote_controller is app.remote_controller
                 old.destroy.assert_not_called()
                 self.present = MagicMock()
                 created.append(self)

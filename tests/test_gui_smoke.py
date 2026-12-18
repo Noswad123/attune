@@ -27,6 +27,7 @@ from hyprmod.core import (
     health,
     network,
     persistence,
+    remote_availability,
     restoration,
     scoped_recovery,
     scoped_restore,
@@ -40,6 +41,7 @@ from hyprmod.core.focused_ui import PAGE_IDS
 from hyprmod.main import HyprModApp
 from hyprmod.ui.diff import ConfigDiffWidget
 from hyprmod.window import HyprModWindow
+from tests.test_power_page_gui import FakeController
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("ATTUNE_GUI_SMOKE") != "1",
@@ -116,6 +118,16 @@ def startup_assessment(monkeypatch, isolated_user_paths):
             MagicMock(side_effect=AssertionError("Mock scoped restore API explicitly")),
         )
     return collector
+
+
+@pytest.fixture(autouse=True)
+def remote_availability_collectors(monkeypatch):
+    for name in ("observe", "verify_installation"):
+        monkeypatch.setattr(
+            remote_availability,
+            name,
+            MagicMock(side_effect=AssertionError("Mock every Remote availability interaction")),
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -1304,6 +1316,44 @@ class TestWidgetSmoke:
         assert not config.managed_path().exists()
         assert window._health_page not in window.section_pages
         assert "health" in window._sidebar._rows_by_id
+        assert not window.has_dirty()
+
+    def test_power_navigation_is_read_only_and_preserves_drafts(self, app):
+        controller = FakeController()
+        window = HyprModWindow(application=app, remote_controller=controller)
+        window.present()
+        controller.refresh.assert_not_called()
+        window.app_state.set_live("general:border_size", 7)
+        before = window.app_state.options["general:border_size"].live_value
+        window._sidebar.select_row("power")
+        assert window._page_stack.get_visible_child_name() == "power"
+        controller.refresh.assert_called_once()
+        assert window._power_page not in window.section_pages
+        window._set_editor_sensitive(False)
+        power = window._page_stack.get_child_by_name("power")
+        if power is None:
+            pytest.fail("Power not registered")
+        assert power.get_sensitive()
+        window._sidebar.focus_search()
+        window._sidebar.clear_search()
+        window.show_page("general")
+        assert window.app_state.options["general:border_size"].live_value == before == 7
+        controller.turn_on.assert_not_called()
+        controller.turn_off.assert_not_called()
+        controller.close.assert_not_called()
+
+    def test_power_owned_session_survives_navigation_and_page_cleanup(self, app):
+        controller = FakeController()
+        window = HyprModWindow(application=app, remote_controller=controller)
+        window.present()
+        window.show_page("power")
+        controller.emit(owned=True, state="on")
+        _render()
+        window.show_page("general")
+        window.destroy()
+        controller.turn_off.assert_not_called()
+        controller.close.assert_not_called()
+        assert not controller.callbacks
         assert not window.has_dirty()
 
     def test_network_connect_is_explicit_without_extra_verification_and_keeps_drafts(

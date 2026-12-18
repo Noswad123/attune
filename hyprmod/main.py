@@ -13,6 +13,7 @@ from hyprland_config import ParseError
 from hyprmod.constants import APPLICATION_ID
 from hyprmod.core import config, editor_layout, scoped_recovery
 from hyprmod.core.editor_layout import CanonicalPairLayout, EditorEntry
+from hyprmod.core.remote_availability import Controller
 from hyprmod.core.route_approval import InstallationEvidence
 from hyprmod.install import install_user_files, uninstall_user_files
 from hyprmod.pages.backups import BackupsPage
@@ -68,6 +69,11 @@ class HyprModApp(Adw.Application):
         self._recovery_backups: BackupsPage | None = None
         self._integration_shown = False
         self._startup_cancel: threading.Event | None = None
+        self.remote_controller = Controller()
+
+    def do_shutdown(self):
+        self.remote_controller.close()
+        Adw.Application.do_shutdown(self)
 
     def do_startup(self):
         Adw.Application.do_startup(self)
@@ -192,9 +198,13 @@ class HyprModApp(Adw.Application):
             existing = set(self.get_windows())
             try:
                 if pair_layout is None:
-                    win = HyprModWindow(application=self)
+                    win = HyprModWindow(application=self, remote_controller=self.remote_controller)
                 else:
-                    win = HyprModWindow(application=self, pair_layout=pair_layout)
+                    win = HyprModWindow(
+                        application=self,
+                        pair_layout=pair_layout,
+                        remote_controller=self.remote_controller,
+                    )
             except (OSError, ValueError, ParseError) as exc:
                 # ``application=self`` registers the window with the app
                 # before ``__init__`` reaches the config read, so a failed

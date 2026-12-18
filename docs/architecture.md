@@ -250,6 +250,38 @@ distinct. Implementation and the full automated gate passed; live blur checks an
 owner acceptance remain unverified. See the
 [qualified results](validation.md#lockscreen-blur-automated-gate-passed).
 
+### Laptop remote availability
+
+The selected Devices -> Power utility provides explicit Turn On/Turn Off for a
+temporary laptop-only lid override. It is outside compositor drafts/Save/Pending/
+Undo, default Off and never automatically re-armed. The owning Attune application
+leases one separately installed root-owned foreground guard; leaving the page
+does not stop it, but application exit revokes the lease. No service or prototype
+shell installer is used. Setup and activation authorization are deliberate, with
+no root execution from the checkout or user-writable paths.
+
+The guard alone holds a logind `handle-lid-switch` FD, validates positive lid and
+system-battery capability, and refuses all batteries at or below 30%. It validates
+before/after acquisition and while active. Cutoff/invalid battery data releases
+first, then may request normal inhibitor-respecting suspend if freshly confirmed
+closed. Explicit Off/EOF/lease expiry does not explicitly suspend. Incompatible
+baseline lid actions refuse; existing AC/docked policy, lock and display behavior
+are not rewritten. Hardware timing and independent desktop policies are not
+guaranteed; the bag warning is mandatory.
+
+The [backend contract and installation boundary](../integrations/linux/remote-availability/README.md)
+owns the fixed paths, source/policy trust, exact protocol, platform API semantics,
+runtime evidence and test requirements. Its foreground lease has no independent
+watchdog or hard real-time guarantee. Implementation tests may not install, arm,
+create live inhibitors, start services or exercise cutoff/suspend. Desktop mode,
+remote wake, SSH guarantees and baseline-policy migration are out of scope.
+The source-only full gate and independent safety reviews passed. A separately
+approved Megatron installation passed file/trust checks, readiness/UI and native
+lid-open authorization, inhibitor acquisition/heartbeat, explicit Off and normal
+active-app-exit release. Closed-lid/cutoff/suspend, SSH and thermal behavior remain
+unverified; owner completion review must preserve those limits. See the
+[validation record](validation.md#remote-availability-normal-active-app-exit-release-passed).
+
 ### Network existing-profile activation
 
 `NetworkPage` is an independent live utility under Devices in both admitted normal
